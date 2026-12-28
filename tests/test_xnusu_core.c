@@ -1,0 +1,407 @@
+/* SPDX-License-Identifier: MIT
+ * Host unit tests for XnuSU portable C11 core (compiled with ASan + UBSan).
+ */
+#include "xnusu/core.h"
+#include "xnusu/paths.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void make_cdhash_rule(
+    xnusu_allow_rule_t *r,
+    uint32_t id,
+    const char *path,
+    uint8_t fill_byte,
+    uint32_t profile) {
+    memset(r, 0, sizeof(*r));
+    r->rule_id = id;
+    r->enabled = 1;
+    r->match_mode = XNUSU_MATCH_CDHASH;
+    r->profile = profile;
+    memset(r->cdhash, fill_byte, XNUSU_CDHASH_LEN);
+    snprintf(r->exec_path, sizeof(r->exec_path), "%s", path);
+}
+
+static void make_caller(
+    xnusu_caller_id_t *c,
+    uint32_t pid,
+    uint32_t pidver,
+    const char *path,
+    uint8_t fill_byte,
+    const char *sid,
+    const char *team) {
+    memset(c, 0, sizeof(*c));
+    c->pid = pid;
+    c->pidversion = pidver;
+    c->uid = 501;
+    c->gid = 501;
+    c->has_cdhash = 1;
+    memset(c->cdhash, fill_byte, XNUSU_CDHASH_LEN);
+    snprintf(c->exec_path, sizeof(c->exec_path), "%s", path);
+    if (sid) snprintf(c->signing_id, sizeof(c->signing_id), "%s", sid);
+    if (team) snprintf(c->team_id, sizeof(c->team_id), "%s", team);
+}
+
+static void test_sha256_and_protocol(void) {
+    /* FIPS 180-4 test vector for "abc". */
+    const uint8_t msg[] = { 'a', 'b', 'c' };
+    uint8_t digest[32];
+    char hex[65];
+    xnusu_sha256_bytes(msg, sizeof(msg), digest);
+    xnusu_bytes_to_hex(digest, 32, hex);
+    assert(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+
+    uint8_t raw[XNUSU_HDR_BYTES];
+    const uint8_t payload[] = "hello-kctl";
+    xnusu_msg_hdr_t h = {
+        .magic = XNUSU_PROTO_MAGIC,
+        .version = XNUSU_PROTO_VERSION,
+        .cmd = XNUSU_CMD_STATUS,
+        .flags = 0,
+        .seq = 42,
+        .payload_len = (uint32_t)(sizeof(payload) - 1),
+        .crc32 = xnusu_crc32(payload, sizeof(payload) - 1),
+    };
+    xnusu_encode_hdr(raw, &h);
+    xnusu_msg_hdr_t d;
+    assert(xnusu_decode_hdr(raw, &d) == XNUSU_ERR_OK);
+    assert(xnusu_validate_hdr_and_payload(&d, payload, sizeof(payload) - 1) == XNUSU_ERR_OK);
+
+    /* Corrupt CRC must fail validation. */
+    d.crc32 ^= 1u;
+    assert(xnusu_validate_hdr_and_payload(&d, payload, sizeof(payload) - 1) == XNUSU_ERR_INVALID);
+    /* Version mismatch must report BAD_VERSION. */
+    h.version = 99;
+    assert(xnusu_validate_hdr_and_payload(&h, payload, sizeof(payload) - 1) == XNUSU_ERR_BAD_VERSION);
+}
+
+static void test_path_validation(void) {
+    assert(xnusu_path_is_canonical_abs("/"));
+    assert(xnusu_path_is_canonical_abs("/private/var/tmp/a"));
+    assert(!xnusu_path_is_canonical_abs("relative/path"));
+    assert(!xnusu_path_is_canonical_abs("/a/../b"));
+    assert(!xnusu_path_is_canonical_abs("/a/./b"));
+    assert(!xnusu_path_is_canonical_abs("/a//b"));
+    assert(!xnusu_path_is_canonical_abs("/a/b/"));
+    assert(!xnusu_path_is_canonical_abs(""));
+}
+
+static void test_policy_and_sessions(void) {
+    xnusu_policy_table_t tbl;
+    xnusu_session_table_t st;
+    xnusu_policy_init(&tbl);
+    xnusu_sessions_init(&st);
+
+    const char *app = "/private/var/containers/Bundle/Application/UUID/Tool.app/Tool";
+    xnusu_allow_rule_t r_sid;
+    memset(&r_sid, 0, sizeof(r_sid));
+    r_sid.rule_id = 10;
+    r_sid.enabled = 1;
+    r_sid.match_mode = XNUSU_MATCH_SIGNING_ID;
+    r_sid.profile = XNUSU_PROF_ROOT;
+    snprintf(r_sid.exec_path, sizeof(r_sid.exec_path), "%s", app);
+    snprintf(r_sid.signing_id, sizeof(r_sid.signing_id), "com.example.tool");
+    assert(xnusu_policy_upsert_rule(&tbl, &r_sid) == XNUSU_ERR_OK);
+
+    xnusu_allow_rule_t r_cdh;
+    make_cdhash_rule(&r_cdh, 20, app, 0xaa,
+                     XNUSU_PROF_ROOT | XNUSU_PROF_MODULE_VIEW | XNUSU_PROF_TWEAK_INJECT);
+    assert(xnusu_policy_upsert_rule(&tbl, &r_cdh) == XNUSU_ERR_OK);
+
+    /* Strict CDHash match beats Signing ID fallback. */
+    xnusu_caller_id_t c_ok, c_wrong, c_shared_uid;
+    make_caller(&c_ok, 100, 1, app, 0xaa, "com.example.tool", "TEAM1");
+    const xnusu_allow_rule_t *m = xnusu_policy_match_caller(&tbl, &c_ok);
+    assert(m && m->rule_id == 20);
+
+    /* Same uid=501 but different app path must be denied (no Android-style UID bleed). */
+    make_caller(&c_shared_uid, 101, 1,
+                "/private/var/containers/Bundle/Application/OTHER/EnvCheck.app/EnvCheck",
+                0xaa, "com.example.envcheck", "TEAM1");
+    assert(xnusu_policy_match_caller(&tbl, &c_shared_uid) == NULL);
+
+    /* Authorize root only grants intersection with requested profile. */
+    uint32_t granted = 0;
+    assert(xnusu_policy_authorize_root(&tbl, &st, &c_ok,
+           XNUSU_PROF_ROOT | XNUSU_PROF_NO_SANDBOX, false, NULL, &granted) == XNUSU_ERR_OK);
+    assert(granted == XNUSU_PROF_ROOT);
+    assert(xnusu_session_check_capability(&st, 100, 1, XNUSU_PROF_ROOT));
+    assert(!xnusu_session_check_capability(&st, 100, 1, XNUSU_PROF_NO_SANDBOX));
+    /* PID reuse with different pidversion must fail session lookup & revoke. */
+    assert(xnusu_session_find(&st, 100, 2) == NULL);
+    assert(xnusu_session_revoke(&st, 100, 2) == XNUSU_ERR_STALE_SESSION);
+    assert(xnusu_session_revoke(&st, 100, 1) == XNUSU_ERR_OK);
+    assert(xnusu_session_count_active(&st) == 0);
+
+    /* Safe mode strips module view and tweak inject even for matching rule. */
+    assert(xnusu_policy_authorize_root(&tbl, &st, &c_ok,
+           XNUSU_PROF_ALL_MASK, true, NULL, &granted) == XNUSU_ERR_OK);
+    assert(granted == XNUSU_PROF_ROOT);
+
+    /* Default zero-injection invariant. */
+    uint32_t rid = 0, prof = 0;
+    assert(!xnusu_policy_should_inject_loader(&tbl, &c_ok, false, false, &rid, &prof));
+    assert(!xnusu_policy_should_inject_loader(&tbl, &c_ok, true, true, &rid, &prof));
+    assert(!xnusu_policy_should_inject_loader(&tbl, &c_shared_uid, false, true, &rid, &prof));
+    assert(xnusu_policy_should_inject_loader(&tbl, &c_ok, false, true, &rid, &prof));
+    assert(rid == 20 && (prof & XNUSU_PROF_TWEAK_INJECT) != 0);
+
+    /* Fallback Signing ID rule matches when CDHash differs. */
+    make_caller(&c_wrong, 102, 1, app, 0xbb, "com.example.tool", "TEAM1");
+    m = xnusu_policy_match_caller(&tbl, &c_wrong);
+    assert(m && m->rule_id == 10);
+
+    assert(xnusu_policy_remove_rule(&tbl, 20) == XNUSU_ERR_OK);
+    assert(xnusu_policy_remove_rule(&tbl, 20) == XNUSU_ERR_NOT_FOUND);
+}
+
+static void test_overlay(void) {
+    xnusu_overlay_table_t ov;
+    xnusu_overlay_init(&ov);
+
+    /* Reject backing path outside XNUSU_ROOT/modules/ and reject overlaying XNUSU_ROOT itself. */
+    xnusu_overlay_rule_t bad;
+    memset(&bad, 0, sizeof(bad));
+    bad.enabled = 1;
+    bad.scope = XNUSU_SCOPE_ALL_ALLOWED;
+    snprintf(bad.module_id, sizeof(bad.module_id), "bad-mod");
+    snprintf(bad.virtual_path, sizeof(bad.virtual_path), "/etc/hosts");
+    snprintf(bad.real_path, sizeof(bad.real_path), "/tmp/evil");
+    assert(xnusu_overlay_add_rule(&ov, &bad) == XNUSU_ERR_INVALID);
+
+    snprintf(bad.virtual_path, sizeof(bad.virtual_path), "%s/state.bin", XNUSU_ROOT);
+    snprintf(bad.real_path, sizeof(bad.real_path), "%s/modules/bad-mod/overlay/x", XNUSU_ROOT);
+    assert(xnusu_overlay_add_rule(&ov, &bad) == XNUSU_ERR_INVALID);
+
+    /* Valid directory overlay + higher-priority whiteout. */
+    xnusu_overlay_rule_t dir_r;
+    memset(&dir_r, 0, sizeof(dir_r));
+    dir_r.enabled = 1;
+    dir_r.is_dir = 1;
+    dir_r.scope = XNUSU_SCOPE_MATCHED_RULE;
+    dir_r.target_rule_id = 7;
+    dir_r.priority = 10;
+    snprintf(dir_r.module_id, sizeof(dir_r.module_id), "mod-a");
+    snprintf(dir_r.virtual_path, sizeof(dir_r.virtual_path), "/private/var/tmp/demo");
+    snprintf(dir_r.real_path, sizeof(dir_r.real_path), "%s/modules/mod-a/overlay/private/var/tmp/demo", XNUSU_ROOT);
+    assert(xnusu_overlay_add_rule(&ov, &dir_r) == XNUSU_ERR_OK);
+
+    xnusu_overlay_rule_t wo;
+    memset(&wo, 0, sizeof(wo));
+    wo.enabled = 1;
+    wo.is_whiteout = 1;
+    wo.scope = XNUSU_SCOPE_MATCHED_RULE;
+    wo.target_rule_id = 7;
+    wo.priority = 20;
+    snprintf(wo.module_id, sizeof(wo.module_id), "mod-b");
+    snprintf(wo.virtual_path, sizeof(wo.virtual_path), "/private/var/tmp/demo/secret");
+    assert(xnusu_overlay_add_rule(&ov, &wo) == XNUSU_ERR_OK);
+
+    char out_path[XNUSU_PATH_MAX];
+    bool is_wo = false;
+    /* Unauthorized rule_id or missing MODULE_VIEW gets zero visibility. */
+    assert(!xnusu_overlay_lookup(&ov, "/private/var/tmp/demo/a.txt", 9, XNUSU_PROF_MODULE_VIEW, false, false, out_path, &is_wo));
+    assert(!xnusu_overlay_lookup(&ov, "/private/var/tmp/demo/a.txt", 7, XNUSU_PROF_ROOT, false, false, out_path, &is_wo));
+    assert(!xnusu_overlay_lookup(&ov, "/private/var/tmp/demo/a.txt", 7, XNUSU_PROF_MODULE_VIEW, false, true, out_path, &is_wo));
+
+    assert(xnusu_overlay_lookup(&ov, "/private/var/tmp/demo/a.txt", 7, XNUSU_PROF_MODULE_VIEW, false, false, out_path, &is_wo));
+    assert(!is_wo);
+    assert(strstr(out_path, "/modules/mod-a/overlay/private/var/tmp/demo/a.txt") != NULL);
+
+    assert(xnusu_overlay_lookup(&ov, "/private/var/tmp/demo/secret", 7, XNUSU_PROF_MODULE_VIEW, false, false, out_path, &is_wo));
+    assert(is_wo);
+
+    assert(xnusu_overlay_is_hidden_path(XNUSU_ROOT "/allowlist.bin"));
+    assert(!xnusu_overlay_is_hidden_path("/private/var/db/other"));
+    assert(xnusu_overlay_remove_module(&ov, "mod-a") == XNUSU_ERR_OK);
+    assert(ov.rule_count == 1);
+}
+
+static void test_module_and_recovery(void) {
+    assert(xnusu_module_id_valid("hello-xnusu_1.0"));
+    assert(!xnusu_module_id_valid("../escape"));
+    assert(!xnusu_module_id_valid("a/b"));
+    assert(!xnusu_module_id_valid(""));
+
+    const char *prop =
+        "# comment\n"
+        "id=demo-mod\n"
+        "name=Demo Module\n"
+        "version=1.2.0\n"
+        "versionCode=12\n"
+        "author=operator\n"
+        "description=Test module\n";
+    xnusu_module_meta_t meta;
+    assert(xnusu_module_parse_prop(prop, strlen(prop), &meta) == XNUSU_ERR_OK);
+    assert(strcmp(meta.id, "demo-mod") == 0 && meta.version_code == 12);
+    assert(xnusu_module_is_active(&meta, false));
+    assert(!xnusu_module_is_active(&meta, true));
+    xnusu_module_plan_flags(&meta, true, false, false);
+    assert(!xnusu_module_is_active(&meta, false));
+
+    const char *plist =
+        "<plist><dict><key>Filter</key><dict>"
+        "<key>Bundles</key><array><string>com.apple.springboard</string></array>"
+        "<key>Executables</key><array><string>SpringBoard</string></array>"
+        "<key>Mode</key><string>All</string>"
+        "</dict></dict></plist>";
+    xnusu_tweak_filter_t f;
+    assert(xnusu_tweak_filter_parse_simple(plist, strlen(plist), &f) == XNUSU_ERR_OK);
+    assert(f.require_all == 1);
+    assert(xnusu_tweak_filter_matches(&f, "com.apple.springboard", "SpringBoard"));
+    assert(!xnusu_tweak_filter_matches(&f, "com.apple.springboard", "Other"));
+
+    /* Auto Safe Mode on 2 consecutive incomplete boots. */
+    xnusu_recovery_state_t rs;
+    xnusu_recovery_init(&rs);
+    xnusu_recovery_begin_boot(&rs, false, false);
+    assert(rs.boot_attempts == 1 && xnusu_recovery_modules_allowed(&rs));
+    xnusu_recovery_mark_boot_completed(&rs);
+    assert(rs.boot_attempts == 0 && rs.last_boot_completed_seq == 1);
+    xnusu_recovery_begin_boot(&rs, false, false);
+    assert(rs.boot_attempts == 1 && rs.safe_mode_active == 0);
+    xnusu_recovery_begin_boot(&rs, false, false);
+    assert(rs.boot_attempts == 2 && rs.safe_mode_active == 1);
+    assert(rs.safe_mode_reason == XNUSU_SAFE_BOOT_LOOP);
+    assert(!xnusu_recovery_modules_allowed(&rs));
+    xnusu_recovery_set_manual_safe_mode(&rs, false, XNUSU_SAFE_NONE);
+    assert(xnusu_recovery_modules_allowed(&rs) && rs.boot_attempts == 0);
+}
+
+static void test_config_roundtrip_and_tamper(void) {
+    xnusu_policy_table_t pt, pt2;
+    xnusu_policy_init(&pt);
+    xnusu_allow_rule_t r;
+    make_cdhash_rule(&r, 1, "/private/var/containers/Bundle/Application/X/A.app/A", 0x5a, XNUSU_PROF_DEFAULT_ROOT);
+    assert(xnusu_policy_upsert_rule(&pt, &r) == XNUSU_ERR_OK);
+
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    assert(xnusu_encode_allowlist(&pt, &buf, &len) == XNUSU_ERR_OK);
+    assert(xnusu_decode_allowlist(buf, len, &pt2) == XNUSU_ERR_OK);
+    assert(pt2.rule_count == 1 && pt2.rules[0].rule_id == 1);
+    buf[len - 1] ^= 0x01u;
+    assert(xnusu_decode_allowlist(buf, len, &pt2) == XNUSU_ERR_INVALID);
+    free(buf);
+
+    xnusu_overlay_table_t ov, ov2;
+    xnusu_overlay_init(&ov);
+    xnusu_overlay_rule_t o;
+    memset(&o, 0, sizeof(o));
+    o.enabled = 1;
+    o.scope = XNUSU_SCOPE_ALL_ALLOWED;
+    snprintf(o.module_id, sizeof(o.module_id), "m1");
+    snprintf(o.virtual_path, sizeof(o.virtual_path), "/etc/demo.conf");
+    snprintf(o.real_path, sizeof(o.real_path), "%s/modules/m1/overlay/etc/demo.conf", XNUSU_ROOT);
+    assert(xnusu_overlay_add_rule(&ov, &o) == XNUSU_ERR_OK);
+    assert(xnusu_encode_overlays(&ov, &buf, &len) == XNUSU_ERR_OK);
+    assert(xnusu_decode_overlays(buf, len, &ov2) == XNUSU_ERR_OK);
+    assert(ov2.rule_count == 1 && strcmp(ov2.rules[0].virtual_path, "/etc/demo.conf") == 0);
+    buf[0] ^= 0xffu;
+    assert(xnusu_decode_overlays(buf, len, &ov2) == XNUSU_ERR_INVALID);
+    free(buf);
+
+    xnusu_recovery_state_t rs, rs2;
+    xnusu_recovery_init(&rs);
+    rs.boot_attempts = 1;
+    assert(xnusu_encode_recovery_state(&rs, &buf, &len) == XNUSU_ERR_OK);
+    assert(xnusu_decode_recovery_state(buf, len, &rs2) == XNUSU_ERR_OK);
+    assert(rs2.boot_attempts == 1);
+    buf[XNUSU_FILE_HDR_BYTES] ^= 0x80u;
+    assert(xnusu_decode_recovery_state(buf, len, &rs2) == XNUSU_ERR_INVALID);
+    free(buf);
+
+    /* Tweak filter table (XSTF) roundtrip, tamper rejection, OR/All/Classes matching, and empty zero-inject. */
+    xnusu_tweak_table_t tt, tt2;
+    xnusu_tweak_init(&tt);
+    assert(!xnusu_tweak_table_matches(&tt, "com.apple.springboard", "SpringBoard"));
+
+    xnusu_tweak_filter_t tf;
+    memset(&tf, 0, sizeof(tf));
+    tf.require_all = 1;
+    tf.bundle_count = 1;
+    tf.exec_count = 1;
+    snprintf(tf.bundles[0], sizeof(tf.bundles[0]), "com.apple.springboard");
+    snprintf(tf.execs[0], sizeof(tf.execs[0]), "SpringBoard");
+    assert(xnusu_tweak_add_from_filter(&tt, "demo-mod", &tf) == XNUSU_ERR_OK);
+    assert(xnusu_tweak_table_matches(&tt, "com.apple.springboard", "SpringBoard"));
+    assert(!xnusu_tweak_table_matches(&tt, "com.apple.springboard", "Other"));
+    assert(!xnusu_tweak_table_matches(&tt, "com.other.app", "SpringBoard"));
+
+    assert(xnusu_encode_tweaks(&tt, &buf, &len) == XNUSU_ERR_OK);
+    assert(xnusu_decode_tweaks(buf, len, &tt2) == XNUSU_ERR_OK);
+    assert(tt2.rule_count == 1 && tt2.rules[0].require_all == 1);
+    assert(xnusu_tweak_table_matches(&tt2, "com.apple.springboard", "SpringBoard"));
+    buf[len - 1] ^= 0x04u;
+    assert(xnusu_decode_tweaks(buf, len, &tt2) == XNUSU_ERR_INVALID);
+    free(buf);
+
+    /* OR-mode splitting (>4 exec entries -> multiple compact records). */
+    xnusu_tweak_init(&tt);
+    memset(&tf, 0, sizeof(tf));
+    tf.exec_count = 5;
+    for (uint32_t i = 0; i < 5; i++) snprintf(tf.execs[i], sizeof(tf.execs[i]), "proc%u", i);
+    assert(xnusu_tweak_add_from_filter(&tt, "split-mod", &tf) == XNUSU_ERR_OK);
+    assert(tt.rule_count == 2);
+    assert(xnusu_tweak_table_matches(&tt, "", "proc4"));
+    assert(!xnusu_tweak_table_matches(&tt, "", "proc9"));
+
+    /* Classes-only filter falls back conservatively. */
+    xnusu_tweak_init(&tt);
+    const char *cls_plist = "<plist><dict><key>Filter</key><dict><key>Classes</key><array><string>NSObject</string></array></dict></dict></plist>";
+    assert(xnusu_tweak_filter_parse_simple(cls_plist, strlen(cls_plist), &tf) == XNUSU_ERR_OK);
+    assert(tf.has_classes == 1 && xnusu_tweak_add_from_filter(&tt, "cls-mod", &tf) == XNUSU_ERR_OK);
+    assert(xnusu_tweak_table_matches(&tt, "any.bundle", "any_exec"));
+
+    /* Regression #1: OR + Classes MUST NOT degrade into match-all when Bundles/Executables exist. */
+    xnusu_tweak_init(&tt);
+    const char *or_cls_plist =
+        "<!-- <key>Bundles</key><array><string>com.evil.comment</string></array> -->"
+        "<plist><dict>"
+        "<key>Other</key><dict><key>Bundles</key><array><string>com.wrong.scope</string></array></dict>"
+        "<key>Filter</key><dict>"
+        "<key>Bundles</key><array><string>com.apple.springboard</string></array>"
+        "<key>Classes</key><array><string>UIView</string></array>"
+        "</dict></dict></plist>";
+    assert(xnusu_tweak_filter_parse_simple(or_cls_plist, strlen(or_cls_plist), &tf) == XNUSU_ERR_OK);
+    assert(tf.bundle_count == 1 && strcmp(tf.bundles[0], "com.apple.springboard") == 0);
+    assert(xnusu_tweak_add_from_filter(&tt, "sb-cls", &tf) == XNUSU_ERR_OK);
+    assert(xnusu_tweak_table_matches(&tt, "com.apple.springboard", "SpringBoard"));
+    assert(!xnusu_tweak_table_matches(&tt, "com.unrelated.app", "OtherApp"));
+
+    /* Regression #9: Container UUID wildcard strictly requires CDHash mode & single segment. */
+    const char *wc = "/private/var/containers/Bundle/Application/*/XnuSUManager.app/XnuSUManager";
+    assert(xnusu_rule_exec_path_valid(wc, XNUSU_MATCH_CDHASH));
+    assert(!xnusu_rule_exec_path_valid(wc, XNUSU_MATCH_SIGNING_ID));
+    assert(!xnusu_rule_exec_path_valid("/private/var/containers/Bundle/Application/*/*/App", XNUSU_MATCH_CDHASH));
+    assert(!xnusu_rule_exec_path_valid("/private/var/containers/Bundle/Application/*/../evil", XNUSU_MATCH_CDHASH));
+    assert(xnusu_path_matches_rule_exec(wc, "/private/var/containers/Bundle/Application/AAA-111/XnuSUManager.app/XnuSUManager", XNUSU_MATCH_CDHASH));
+    assert(!xnusu_path_matches_rule_exec(wc, "/private/var/containers/Bundle/Application/AAA/BBB/XnuSUManager.app/XnuSUManager", XNUSU_MATCH_CDHASH));
+
+    /* Regression #3: Overlay Bloom bitmask matches registered prefixes. */
+    xnusu_overlay_table_t ovb;
+    xnusu_overlay_init(&ovb);
+    xnusu_overlay_rule_t obr;
+    memset(&obr, 0, sizeof(obr));
+    obr.enabled = 1;
+    obr.scope = XNUSU_SCOPE_ALL_ALLOWED;
+    snprintf(obr.module_id, sizeof(obr.module_id), "bloom");
+    snprintf(obr.virtual_path, sizeof(obr.virtual_path), "/private/var/tmp/xnusu-hello.txt");
+    snprintf(obr.real_path, sizeof(obr.real_path), "%s/modules/bloom/overlay/private/var/tmp/xnusu-hello.txt", XNUSU_ROOT);
+    assert(xnusu_overlay_add_rule(&ovb, &obr) == XNUSU_ERR_OK);
+    uint64_t bmask = xnusu_overlay_bloom_build(&ovb);
+    assert((bmask & xnusu_overlay_bloom_bit("/private/var/tmp/xnusu-hello.txt")) != 0);
+}
+
+int main(void) {
+    test_sha256_and_protocol();
+    test_path_validation();
+    test_policy_and_sessions();
+    test_overlay();
+    test_module_and_recovery();
+    test_config_roundtrip_and_tamper();
+    puts("XNUSU CORE UNIT TESTS: PASS");
+    return 0;
+}

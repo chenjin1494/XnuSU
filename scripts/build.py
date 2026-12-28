@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Build XnuSU iPadOS artifacts (arm64e + FAT loader, 16 KiB pages) and run host tests.
+
+Usage:
+  python3 XnuSU/scripts/build.py            # Run host tests + build iOS artifacts
+  python3 XnuSU/scripts/build.py --host-only
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+INC = ROOT / "include"
+CORE_SRCS = [
+    ROOT / "core/sha256.c",
+    ROOT / "core/policy.c",
+    ROOT / "core/overlay.c",
+    ROOT / "core/module.c",
+    ROOT / "core/recovery.c",
+    ROOT / "core/config.c",
+]
+OUT = ROOT / "out"
+PAGESIZE = 16384
+
+DAEMON_ENTS: dict[str, object] = {
+    "platform-application": True,
+    "com.apple.private.security.no-container": True,
+    "com.apple.private.security.no-sandbox": True,
+}
+
+
+APPINST_ENTS: dict[str, object] = {
+    "platform-application": True,
+    "com.apple.private.security.no-container": True,
+    "com.apple.private.security.no-sandbox": True,
+    "com.apple.private.mobileinstall.allowedSPI": [
+        "Install",
+        "InstallForLaunchServices",
+        "InstallForInstallCoordination",
+        "RegisterContentsForDiskImage",
+        "UnregisterContentsForDiskImage",
+        "Lookup",
+        "Uninstall",
+        "UninstallForLaunchServices",
+        "CopyInstalledDeveloperAppsForLaunchServices",
+        "UpdateSystemAppState",
+    ],
+    "com.apple.private.InstallCoordination.allowed": True,
+    "com.apple.private.InstallCoordination.diskImageContentRegistration": True,
+    "com.apple.private.InstallCoordination.DarwinupRootOperations": True,
+    "com.apple.private.InstallCoordination.OSModuleOperations": True,
+    "com.apple.private.coreservices.canmaplsdatabase": True,
+    "com.apple.lsapplicationworkspace.rebuildappdatabases": True,
+    "com.apple.private.appinstall.allowed": True,
+    "com.apple.private.coreservices.canopenactivity": True,
+    "com.apple.frontboard.launchapplications": True,
+    "com.apple.springboard.launchapplications": True,
+}
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def codesign_and_hash(
+    binary: Path,
+    identifier: str,
+    pagesize: int,
+    entitlements: dict[str, object] | None = None,
+) -> str:
+    cmd = [
+        "codesign", "--force", "--sign", "-",
+        "--pagesize", str(pagesize),
+        "--identifier", identifier,
+    ]
+    ent_path: Path | None = None
+    try:
+        if entitlements:
+            tf = tempfile.NamedTemporaryFile(suffix=".plist", delete=False)
+            tf.write(plistlib.dumps(entitlements, fmt=plistlib.FMT_XML))
+            tf.close()
+            ent_path = Path(tf.name)
+            cmd.extend(["--entitlements", str(ent_path)])
+        cmd.append(str(binary))
+        subprocess.run(cmd, check=True)
+        subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True)
+    finally:
+        if ent_path is not None:
+            ent_path.unlink(missing_ok=True)
+    detail = subprocess.run(
+        ["codesign", "--display", "--verbose=4", str(binary)],
+        check=True, capture_output=True, text=True,
+    ).stderr
+    m = re.search(r"^CDHash=([0-9a-f]{40})$", detail, re.M)
+    return m[1] if m else ""
+
+
+def run_host_tests() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        test_bin = tdir / "test_xnusu_core"
+        subprocess.run([
+            "clang", "-std=c11", "-O1", "-g",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            "-Wall", "-Wextra", "-Werror",
+            "-I", str(INC),
+            *map(str, CORE_SRCS),
+            str(ROOT / "tests/test_xnusu_core.c"),
+            "-o", str(test_bin),
+        ], check=True)
+        subprocess.run([str(test_bin)], check=True)
+
+        compat_bin = tdir / "test_kernel_compat"
+        subprocess.run([
+            "clang", "-std=c11", "-O1", "-g",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            "-Wall", "-Wextra", "-Werror",
+            "-I", str(INC),
+            *map(str, CORE_SRCS),
+            str(ROOT / "tests/test_kernel_compat.c"),
+            "-o", str(compat_bin),
+        ], check=True)
+        subprocess.run([str(compat_bin), str(ROOT / "kernel/xnusu_kernel.inc")], check=True)
+
+        # Build host xnusud + xnusu + example post-fs-data for end-to-end sandbox workflow test.
+        host_daemon = tdir / "xnusud"
+        host_cli = tdir / "xnusu"
+        host_hook = tdir / "post-fs-data"
+        sroot = tdir / "sandbox_root"
+        mod = sroot / "modules/hello-xnusu"
+        (mod / "overlay/private/var/tmp").mkdir(parents=True)
+
+        common = [
+            "clang", "-std=c11", "-O1", "-g",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            "-Wall", "-Wextra", "-Werror",
+            f'-DXNUSU_ROOT="{sroot}"',
+            f'-DXNUSU_ROOT_SHORT="{sroot}"',
+            "-I", str(INC),
+            *map(str, CORE_SRCS),
+            str(ROOT / "daemon/kctl_client.c"),
+        ]
+        subprocess.run([*common, str(ROOT / "daemon/xnusud.c"), "-o", str(host_daemon)], check=True)
+        subprocess.run([*common, str(ROOT / "cli/xnusu.c"), "-o", str(host_cli)], check=True)
+        subprocess.run([
+            "clang", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
+            str(ROOT / "examples/hello-module/post-fs-data.c"),
+            "-o", str(host_hook),
+        ], check=True)
+
+        (mod / "module.prop").write_text(
+            (ROOT / "examples/hello-module/module.prop").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (mod / "overlay/private/var/tmp/xnusu-hello.txt").write_text("hello-overlay\n", encoding="utf-8")
+        (mod / "tweaks").mkdir(parents=True, exist_ok=True)
+        (mod / "tweaks/HelloTweak.plist").write_text(
+            (ROOT / "examples/hello-module/hello-tweak.plist").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (mod / "post-fs-data").write_bytes(host_hook.read_bytes())
+        (mod / "post-fs-data").chmod(0o755)
+
+        cdh = "0123456789abcdef0123456789abcdef01234567"
+        subprocess.run([
+            str(host_cli), "--root", str(sroot),
+            "allow", "add", "--id", "1",
+            "--path", "/private/var/containers/Bundle/Application/TEST/App.app/App",
+            "--cdhash", cdh, "--profile", "root,module",
+        ], check=True)
+        subprocess.run([str(host_daemon), "--root", str(sroot), "--once", "--no-kctl"], check=True)
+
+        log_txt = (sroot / "var/log/xnusud.log").read_text(encoding="utf-8")
+        assert "hello-xnusu: post-fs-data executed natively" in log_txt, log_txt
+        assert "overlays=1" in log_txt, log_txt
+        assert "tweak_filters=1" in log_txt, log_txt
+        tw_list = subprocess.check_output([str(host_cli), "--root", str(sroot), "tweak", "list"], text=True)
+        assert "xnusu-live-probe" in tw_list, tw_list
+
+        # Verify 2 consecutive incomplete boots trigger automatic Safe Mode.
+        subprocess.run([str(host_daemon), "--root", str(sroot), "--once", "--no-kctl", "--no-boot-done"], check=True)
+        subprocess.run([str(host_daemon), "--root", str(sroot), "--once", "--no-kctl", "--no-boot-done"], check=True)
+        st_out = subprocess.check_output([str(host_cli), "--root", str(sroot), "safemode", "status"], text=True)
+        assert "safe_mode=ON reason=3" in st_out, st_out
+
+        # Clearing safe mode restores normal operation.
+        subprocess.run([str(host_cli), "--root", str(sroot), "safemode", "off"], check=True)
+        st_out2 = subprocess.check_output([str(host_cli), "--root", str(sroot), "safemode", "status"], text=True)
+        assert "safe_mode=OFF" in st_out2, st_out2
+
+        # Verify module disable/remove markers work end-to-end.
+        subprocess.run([str(host_cli), "--root", str(sroot), "module", "disable", "hello-xnusu"], check=True)
+        mod_list = subprocess.check_output([str(host_cli), "--root", str(sroot), "module", "list"], text=True)
+        assert "state=disabled" in mod_list, mod_list
+        subprocess.run([str(host_cli), "--root", str(sroot), "module", "remove", "hello-xnusu"], check=True)
+        subprocess.run([str(host_daemon), "--root", str(sroot), "--once", "--no-kctl"], check=True)
+        assert not mod.exists(), "module should be deleted after remove marker"
+        print("E2E HOST WORKFLOW: PASS")
+
+
+def build_ios_artifacts(pagesize: int) -> dict[str, object]:
+    OUT.mkdir(parents=True, exist_ok=True)
+    sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+    artifacts: dict[str, object] = {}
+
+    def build_bin(name: str, src: Path, extra_srcs: list[Path], ident: str,
+                  ents: dict[str, object] | None) -> None:
+        out = OUT / name
+        subprocess.run([
+            "xcrun", "--sdk", "iphoneos", "clang",
+            "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+            "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror",
+            "-I", str(INC),
+            "-Wl,-segalign,0x4000",
+            *map(str, extra_srcs),
+            str(src),
+            "-o", str(out),
+        ], check=True)
+        out.chmod(0o755)
+        cdh = codesign_and_hash(out, ident, pagesize, ents)
+        artifacts[name] = {"size": out.stat().st_size, "sha256": sha256_file(out), "cdhash": cdh}
+
+    shared = [*CORE_SRCS, ROOT / "daemon/kctl_client.c"]
+    build_bin("xnusud", ROOT / "daemon/xnusud.c", shared, "org.unixnu.xnusud", DAEMON_ENTS)
+    build_bin("xnusu", ROOT / "cli/xnusu.c", shared, "org.unixnu.xnusu.cli", DAEMON_ENTS)
+    build_bin("su", ROOT / "cli/su.c", shared, "org.unixnu.xnusu.su", None)
+    build_bin("xnusu-live-probe", ROOT / "tests/live_probe.c", shared, "org.unixnu.xnusu.probe", None)
+    build_bin("hello-post-fs-data", ROOT / "examples/hello-module/post-fs-data.c", [], "org.unixnu.xnusu.hello", None)
+    build_bin("hello-service", ROOT / "examples/hello-module/service.c", [], "org.unixnu.xnusu.hello.svc", None)
+    build_bin("hello-boot-completed", ROOT / "examples/hello-module/boot-completed.c", [], "org.unixnu.xnusu.hello.boot", None)
+
+    # Reuse UniXNU/scripts/ssh-debug/unixnu_sh.c so su -c and .sh hooks work under jb=0.
+    unixnu_sh_src = ROOT.parent / "UniXNU/scripts/ssh-debug/unixnu_sh.c"
+    if unixnu_sh_src.is_file():
+        sh_out = OUT / "sh"
+        subprocess.run([
+            "xcrun", "--sdk", "iphoneos", "clang",
+            "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+            "-std=c11", "-Os", "-Wall", "-Wextra",
+            "-Wl,-segalign,0x4000",
+            str(unixnu_sh_src),
+            "-o", str(sh_out),
+        ], check=True)
+        sh_out.chmod(0o755)
+        scdh = codesign_and_hash(sh_out, "org.unixnu.xnusu.sh", pagesize, None)
+        artifacts["sh"] = {"size": sh_out.stat().st_size, "sha256": sha256_file(sh_out), "cdhash": scdh}
+
+    # Build native iPadOS 27.3.1 IXAppInstallCoordinator installer helper.
+    appinst_out = OUT / "xnusu-appinst"
+    subprocess.run([
+        "xcrun", "--sdk", "iphoneos", "clang",
+        "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+        "-fobjc-arc", "-Os", "-Wall", "-Wextra", "-Werror",
+        "-Wl,-segalign,0x4000",
+        "-framework", "Foundation",
+        str(ROOT / "tools/xnusu_appinst.m"),
+        "-o", str(appinst_out),
+    ], check=True)
+    appinst_out.chmod(0o755)
+    acdh = codesign_and_hash(appinst_out, "org.unixnu.xnusu.appinst", pagesize, APPINST_ENTS)
+    artifacts["xnusu-appinst"] = {"size": appinst_out.stat().st_size, "sha256": sha256_file(appinst_out), "cdhash": acdh}
+
+    tweak_out = OUT / "HelloTweak.dylib"
+    subprocess.run([
+        "xcrun", "--sdk", "iphoneos", "clang",
+        "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+        "-dynamiclib", "-Os", "-Wall", "-Wextra", "-Werror",
+        "-install_name", "/private/var/db/.xnusu.4b8f1d7c/modules/hello-xnusu/tweaks/HelloTweak.dylib",
+        "-Wl,-segalign,0x4000",
+        str(ROOT / "examples/hello-module/hello-tweak.m"),
+        "-o", str(tweak_out),
+    ], check=True)
+    tweak_out.chmod(0o755)
+    tcdh = codesign_and_hash(tweak_out, "org.unixnu.xnusu.hello.tweak", pagesize, None)
+    artifacts[tweak_out.name] = {"size": tweak_out.stat().st_size, "sha256": sha256_file(tweak_out), "cdhash": tcdh}
+
+    loader_out = OUT / "XnuSULoader.dylib"
+    with tempfile.TemporaryDirectory() as td:
+        slices = []
+        for arch, triple in (("arm64", "arm64-apple-ios17.0"), ("arm64e", "arm64e-apple-ios27.0")):
+            sl = Path(td) / f"XnuSULoader.{arch}.dylib"
+            subprocess.run([
+                "xcrun", "--sdk", "iphoneos", "clang",
+                "-target", triple, "-isysroot", sdk,
+                "-dynamiclib", "-fobjc-arc", "-Os",
+                "-Wall", "-Wextra", "-Werror",
+                "-I", str(INC),
+                "-install_name", "/private/var/db/.xnusu.4b8f1d7c/usr/lib/XnuSULoader.dylib",
+                "-Wl,-segalign,0x4000",
+                "-framework", "Foundation",
+                "-framework", "CoreFoundation",
+                str(ROOT / "loader/XnuSULoader.m"),
+                "-o", str(sl),
+            ], check=True)
+            slices.append(sl)
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(loader_out)], check=True)
+    loader_out.chmod(0o755)
+    cdh = codesign_and_hash(loader_out, "org.unixnu.xnusu.loader", pagesize, None)
+    artifacts[loader_out.name] = {"size": loader_out.stat().st_size, "sha256": sha256_file(loader_out), "cdhash": cdh}
+
+    report = {"page_size": pagesize, "sdk": sdk, "artifacts": artifacts}
+    (OUT / "build-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--pagesize", type=int, default=PAGESIZE)
+    ap.add_argument("--host-only", action="store_true")
+    args = ap.parse_args()
+
+    run_host_tests()
+    if not args.host_only:
+        report = build_ios_artifacts(args.pagesize)
+        print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

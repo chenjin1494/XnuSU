@@ -1,0 +1,6 @@
+id=sheng-display-fixes
+name=Sheng Display & Orientation Fixes
+version=1.0.0
+versionCode=1
+author=UniXNU
+description=Native XnuSU SpringBoard tweaks migrating ShengFullScreenFix (3:2 full-screen) and ShengOrientationFix (landscape persistence + 4-way IMU rotation) off legacy jb=1.

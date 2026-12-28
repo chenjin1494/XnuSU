@@ -1,0 +1,6 @@
+id=hello-xnusu
+name=Hello XnuSU
+version=0.1.0
+versionCode=1
+author=UniXNU
+description=Minimal end-to-end sample module demonstrating native post-fs-data hook and VFS overlay.
