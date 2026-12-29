@@ -33,6 +33,12 @@ python3 XnuSU/scripts/build.py --host-only   # ASan/UBSan core + E2E daemon/CLI 
 python3 XnuSU/scripts/build.py               # Host tests + arm64e/FAT iOS artifacts (16 KiB pages)
 ```
 
+### XnuSUManager
+
+Run `python3 manager/build_manager.py` from the repository root on macOS with Xcode to create `out/XnuSUManager.ipa`. The script uses `sips` to resize [the 1024 px icon](manager/Resources/AppIcon.png) for iPad and registers the PNGs in both icon dictionaries before signing. `ManagerMark` loads `AppIcon76x76@2x~ipad.png` via `Bundle.main` + `UIImage(contentsOfFile:)` (falling back to `AppIcon76x76~ipad.png` / `Image("AppIcon76x76")`) so the in-app mark renders on device without an asset catalog.
+
+[ManagerStyle.swift](manager/App/ManagerStyle.swift) defines the light and dark palettes and shared SwiftUI components; `managerCard()` attaches its shadow strictly to the background shape (avoiding offscreen text/symbol rasterization artifacts on `sheng`), and the restart button pairs in `StatusView.swift` / `ModulesView.swift` use `ViewThatFits(in: .horizontal)` with `.fixedSize()` text labels so button text renders reliably on device (`XnuSUManager.ipa` `b6089709...`, `591729 B`, `CDHash=ec4ddf9b6e70ae63bb3eb21dd3e706ff774f512e`, verified live via `1524x1016` HD KVM). The four tabs support the iPad sidebar. The overview adapts its columns to window width and text size, and authorization tags and module actions wrap in narrower windows.
+
 ## Layout
 
 - `include/xnusu/` — single-source-of-truth paths, types, protocol, core API.

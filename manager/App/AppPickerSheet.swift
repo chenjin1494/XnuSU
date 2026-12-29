@@ -57,12 +57,7 @@ struct AppPickerSheet: View {
                                     HStack {
                                         Text(app.name).font(.headline).foregroundStyle(.primary)
                                         if app.isSystem {
-                                            Text("系统")
-                                                .font(.caption2.bold())
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Color.orange.opacity(0.16), in: Capsule())
-                                                .foregroundStyle(.orange)
+                                            Tag(text: "系统", color: .orange)
                                         }
                                         Spacer()
                                         Text(!app.cdhash.isEmpty ? "含 CDHash" : (app.isSystem ? "Signing ID" : "无签名"))
@@ -76,15 +71,16 @@ struct AppPickerSheet: View {
                                     }
                                     Text(app.execPath)
                                         .font(.caption2.monospaced())
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(.secondary)
                                         .lineLimit(2)
                                 }
-                                .padding(.vertical, 2)
+                                .padding(.vertical, 6)
                             }
                         }
                     }
                 }
             }
+            .managerList()
             .searchable(text: $searchText, prompt: "搜索应用名、Bundle ID 或路径")
             .navigationTitle("选择已安装应用")
             .toolbar {

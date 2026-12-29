@@ -390,6 +390,8 @@ xnusu boot-done
 
 ### 8.2 与 `XnuSUManager` App 协同
 
+在「模块」页轻点工具栏的「＋」导入 ZIP。每个模块会显示状态、版本和作者，支持的操作会在窄窗口中自动换行。模块更改待生效时，页面顶部会提示重启选项。「授权」页的「＋」用于新增规则。「诊断」页可搜索日志和复制内容，复制按钮会短暂显示「已复制」。
+
 `XnuSUManager`（`org.unixnu.xnusu.manager`，无 `root`、无 `no-sandbox`）通过 `org.unixnu.xnusu` kctl 管理模块：
 - 点击启用/禁用/移除时调用 `XNUSU_CMD_QUEUE_MOD_ACTION (16)` 入队（上限 `16`）；
 - `xnusud` 定期调用 `XNUSU_CMD_POP_MOD_ACTION (17)` 消费动作，创建/删除对应 `disable`/`remove` 文件并触发重载；

@@ -18,7 +18,6 @@ private struct ShareSheet: UIViewControllerRepresentable {
 
 struct LogsView: View {
     @ObservedObject var store: XnuSUStore
-    @State private var copiedNote = false
     @State private var searchText = ""
     @State private var shareItem: ShareItem?
     @State private var showImportBackup = false
@@ -45,8 +44,11 @@ struct LogsView: View {
                 kernelLogCard
                 fileLogCard
             }
-            .padding(20)
+            .frame(maxWidth: ManagerStyle.maxWidth)
+            .padding(18)
+            .frame(maxWidth: .infinity)
         }
+        .background(ManagerStyle.canvas)
         .searchable(text: $searchText, prompt: "过滤日志与诊断关键词")
         .sheet(item: $shareItem) { item in
             ShareSheet(items: [item.url])
@@ -69,11 +71,10 @@ struct LogsView: View {
     private var toolsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("配置备份与诊断包导出", systemImage: "square.and.arrow.up.on.square")
-                    .font(.headline)
+                PanelTitle(title: "备份与恢复", symbol: "square.and.arrow.up.on.square")
                 if toolBusy { ProgressView().controlSize(.small) }
             }
-            HStack(spacing: 12) {
+            FlowRow(spacing: 10) {
                 Button {
                     toolBusy = true
                     Task {
@@ -111,65 +112,49 @@ struct LogsView: View {
                 .disabled(toolBusy)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .managerCard()
     }
 
     private var bootArgsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("内核启动参数", systemImage: "cpu")
-                    .font(.headline)
+                PanelTitle(title: "内核启动参数", symbol: "cpu")
                 Spacer()
                 if !store.bootArgs.isEmpty {
-                    Button("复制") {
-                        UIPasteboard.general.string = store.bootArgs
-                        copiedNote = true
-                    }
-                    .buttonStyle(.borderless)
+                    CopyTextButton(value: store.bootArgs)
                 }
             }
             if let err = store.bootArgsError {
                 Text("读取提示：\(err)").font(.caption.monospaced()).foregroundStyle(.secondary)
             } else {
-                HStack(spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 94))], alignment: .leading, spacing: 8) {
                     ForEach(trackedArgs, id: \.self) { key in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(key).font(.caption2).foregroundStyle(.secondary)
+                            Text(key).font(.caption).foregroundStyle(.secondary)
                             Text(store.bootArgValue(key)).font(.caption.bold().monospaced())
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                        .background(ManagerStyle.canvas, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
                 Text(store.bootArgs)
-                    .font(.caption2.monospaced())
+                    .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .managerCard()
     }
 
     private var diagCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("内核诊断与环形事件缓冲", systemImage: "waveform.path.ecg")
-                    .font(.headline)
+                PanelTitle(title: "内核诊断与事件", symbol: "waveform.path.ecg")
                 Spacer()
-                if copiedNote {
-                    Text("已复制").font(.caption).foregroundStyle(.green)
-                }
                 if !store.diagString.isEmpty {
-                    Button("复制") {
-                        UIPasteboard.general.string = store.diagString
-                        copiedNote = true
-                    }
-                    .buttonStyle(.borderless)
+                    CopyTextButton(value: store.diagString)
                 }
             }
             if let err = store.diagError {
@@ -187,30 +172,23 @@ struct LogsView: View {
                     Text("最近事件（\(events.count)）").font(.caption.bold()).foregroundStyle(.secondary)
                     ForEach(Array(events.enumerated()), id: \.offset) { _, line in
                         Text(line)
-                            .font(.caption2.monospaced())
+                            .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .managerCard()
     }
 
     private var kernelLogCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("守护进程日志（内核只读 8 KiB 缓冲）", systemImage: "doc.text")
-                    .font(.headline)
+                PanelTitle(title: "守护进程日志 · 8 KiB", symbol: "doc.text")
                 Spacer()
                 if !store.kernelLogText.isEmpty {
-                    Button("复制") {
-                        UIPasteboard.general.string = store.kernelLogText
-                        copiedNote = true
-                    }
-                    .buttonStyle(.borderless)
+                    CopyTextButton(value: store.kernelLogText)
                 }
             }
             if let err = store.kernelLogError {
@@ -221,32 +199,43 @@ struct LogsView: View {
                     .foregroundStyle(.secondary)
             } else {
                 let shown = filterLines(store.kernelLogText)
-                Text(shown.isEmpty ? "没有匹配的日志行。" : shown)
-                    .font(.caption2.monospaced())
-                    .textSelection(.enabled)
+                Text(shown.isEmpty ? "没有匹配的日志行。" : shown).consoleText()
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .managerCard()
     }
 
     private var fileLogCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("磁盘日志直读隔离检查", systemImage: "lock.doc")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            PanelTitle(title: "日志访问权限", symbol: "lock.doc")
             if let err = store.logError {
                 Text("直读 /private/var/db/.xnusu.4b8f1d7c/var/log/xnusud.log 被拒（\(err)）。这是零 root 隔离下的预期安全状态。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                Text(store.logText)
-                    .font(.caption2.monospaced())
-                    .textSelection(.enabled)
+                let shown = filterLines(store.logText)
+                Text(shown.isEmpty ? "没有可显示的日志行。" : shown).consoleText()
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .managerCard()
+    }
+}
+
+private struct CopyTextButton: View {
+    let value: String
+    @State private var copied = false
+
+    var body: some View {
+        Button(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc") {
+            UIPasteboard.general.string = value
+            copied = true
+        }
+        .font(.subheadline)
+        .fixedSize()
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
     }
 }

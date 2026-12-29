@@ -51,6 +51,22 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def package_icons(app_dir: Path) -> list[str]:
+    """Build iPad PNG resources without requiring a simulator for actool."""
+    source = MGR_DIR / "Resources" / "AppIcon.png"
+    names = []
+    for points in (20, 29, 40, 76, 83.5):
+        name = f"AppIcon{points}x{points}"
+        names.append(name)
+        for scale in ((2,) if points == 83.5 else (1, 2)):
+            suffix = "@2x" if scale == 2 else ""
+            subprocess.run([
+                "sips", "--resampleWidth", str(int(points * scale)), str(source),
+                "--out", str(app_dir / f"{name}{suffix}~ipad.png"),
+            ], stdout=subprocess.DEVNULL, check=True)
+    return names
+
+
 def build() -> dict[str, object]:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     sdk = subprocess.check_output(
@@ -103,7 +119,10 @@ def build() -> dict[str, object]:
 
     exe_path.chmod(0o755)
 
+    icons = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": package_icons(app_dir)}}
     info_plist: dict[str, object] = {
+        "CFBundleIcons": icons,
+        "CFBundleIcons~ipad": icons,
         "CFBundleDevelopmentRegion": "zh_CN",
         "CFBundleDisplayName": "XnuSU",
         "CFBundleExecutable": APP_NAME,

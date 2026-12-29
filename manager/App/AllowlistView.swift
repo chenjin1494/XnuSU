@@ -36,28 +36,32 @@ struct AllowlistView: View {
                     }
                     Section {
                         if filteredRules.isEmpty {
-                            Text(store.rules.isEmpty ? "当前无白名单规则。" : "没有匹配的规则。")
-                                .foregroundStyle(.secondary)
+                            ContentUnavailableView(
+                                store.rules.isEmpty ? "暂无授权规则" : "没有匹配的规则",
+                                systemImage: store.rules.isEmpty ? "checkmark.shield" : "magnifyingglass",
+                                description: Text(store.rules.isEmpty ? "轻点加号添加第一条规则。" : "试试其他应用名、路径或 ID。")
+                            )
                         } else {
                             ForEach(filteredRules) { rule in
                                 ruleRow(rule)
                             }
                         }
                     } header: {
-                        HStack {
-                            Text("实时内核白名单（\(filteredRules.count)/\(store.rules.count) 条 · gen \(store.rulesGen)）")
-                            Spacer()
-                            Button {
-                                editingRule = nil
-                                showEditor = true
-                            } label: {
-                                Label("新增规则", systemImage: "plus.circle.fill")
-                            }
-                            .textCase(nil)
+                        FlowRow {
+                            Text("白名单 · \(filteredRules.count) / \(store.rules.count) 条")
+                            Text("版本 \(store.rulesGen)").monospacedDigit()
                         }
                     }
                 }
-                .listStyle(.insetGrouped)
+                .managerList()
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("新增规则", systemImage: "plus") {
+                            editingRule = nil
+                            showEditor = true
+                        }
+                    }
+                }
                 .searchable(text: $searchText, prompt: "搜索路径、ID、备注或 CDHash")
                 .task {
                     store.loadCustomTemplates()
@@ -89,83 +93,61 @@ struct AllowlistView: View {
 
     private func ruleRow(_ rule: AllowRuleItem) -> some View {
         let isSelf = store.isSelfManagerRule(rule)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("#\(rule.ruleId)")
-                    .font(.headline.monospaced())
-                    .foregroundStyle(rule.enabled ? .primary : .secondary)
-                Text(rule.modeLabel)
-                    .font(.caption.bold())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.15), in: Capsule())
+        let name = rule.note.isEmpty ? (rule.execPath as NSString).lastPathComponent : rule.note
+        let identity = rule.matchMode == 0 ? rule.cdhashHex : rule.matchMode == 1 ? rule.signingId : rule.teamId
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
                 if isSelf {
-                    Text("当前管理器")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.16), in: Capsule())
-                        .foregroundStyle(.green)
+                    ManagerMark(size: 44)
+                } else {
+                    SymbolTile(symbol: rule.enabled ? "checkmark.shield.fill" : "shield.slash",
+                               color: rule.enabled ? ManagerStyle.accent : .secondary, size: 44)
                 }
-                if !rule.note.isEmpty {
-                    Text(rule.note)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).font(.headline)
+                    Text("#\(rule.ruleId)  ·  \(rule.modeLabel)  ·  0x\(String(rule.profile, radix: 16))")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Text(String(format: "0x%x", rule.profile))
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                Toggle("", isOn: Binding(
+                Spacer(minLength: 0)
+                Toggle("启用\(name)", isOn: Binding(
                     get: { rule.enabled },
                     set: { _ in store.toggleRule(rule) }
                 ))
                 .labelsHidden()
                 .disabled(isSelf)
             }
-
-            Text(rule.execPath)
-                .font(.footnote.monospaced())
-                .foregroundStyle(rule.enabled ? .primary : .secondary)
-                .textSelection(.enabled)
-
-            if rule.matchMode == 0 {
-                Text("CDHash: \(rule.cdhashHex)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-            } else if rule.matchMode == 1 {
-                Text("Signing ID: \(rule.signingId)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Team ID: \(rule.teamId)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack {
+            FlowRow(spacing: 6) {
+                if isSelf { Tag(text: "当前管理器", color: .blue) }
                 ForEach(XnuSUProfile.badges(for: rule.profile), id: \.self) { badge in
-                    Text(badge)
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(badge == "root" ? Color.red.opacity(0.16) : Color.blue.opacity(0.14), in: Capsule())
-                        .foregroundStyle(badge == "root" ? .red : .blue)
+                    Tag(text: badge, color: badge == "root" ? .red : ManagerStyle.accent)
                 }
-                Spacer()
-                Button("编辑") {
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(rule.execPath)
+                Text("\(rule.modeLabel): \(identity)").foregroundStyle(.secondary)
+            }
+            .font(.caption.monospaced())
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(ManagerStyle.canvas, in: RoundedRectangle(cornerRadius: 12))
+            HStack {
+                Button("编辑", systemImage: "pencil") {
                     editingRule = rule
                     showEditor = true
                 }
-                .buttonStyle(.borderless)
-                Button("删除", role: .destructive) {
+                .buttonStyle(.bordered)
+                Spacer()
+                Button("删除", systemImage: "trash", role: .destructive) {
                     deleteTarget = rule
                 }
                 .buttonStyle(.borderless)
+                .tint(.red)
                 .disabled(isSelf)
             }
+            .font(.subheadline)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 10)
     }
 }
 
@@ -209,40 +191,39 @@ private struct RuleEditorSheet: View {
                     Button {
                         showAppPicker = true
                     } label: {
-                        Label("从已安装应用选择...", systemImage: "app.badge.checkmark")
+                        Label("从已安装应用选择", systemImage: "app.badge.checkmark")
                     }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(RuleTemplate.builtins + store.customTemplates) { tpl in
-                                HStack(spacing: 4) {
-                                    Button(tpl.name) {
-                                        profile = tpl.profile
+                    FlowRow {
+                        ForEach(RuleTemplate.builtins + store.customTemplates) { tpl in
+                            HStack(spacing: 4) {
+                                Button(tpl.name) {
+                                    profile = tpl.profile
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                if !tpl.isBuiltin {
+                                    Button {
+                                        store.deleteCustomTemplate(id: tpl.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    if !tpl.isBuiltin {
-                                        Button {
-                                            store.deleteCustomTemplate(id: tpl.id)
-                                        } label: {
-                                            Image(systemName: "xmark.circle.fill")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("删除模板\(tpl.name)")
                                 }
                             }
-                            Button {
-                                newTplName = ""
-                                showSaveTpl = true
-                            } label: {
-                                Label("存为模板", systemImage: "bookmark.badge.plus")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
                         }
-                        .padding(.vertical, 2)
+                        Button {
+                            newTplName = ""
+                            showSaveTpl = true
+                        } label: {
+                            Label("存为模板", systemImage: "bookmark.badge.plus")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
+                    .padding(.vertical, 4)
                 }
 
                 Section("基础信息") {
@@ -301,6 +282,9 @@ private struct RuleEditorSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(ManagerStyle.canvas)
+            .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(initial == nil ? "新增白名单规则" : "编辑规则 #\(initial!.ruleId)")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

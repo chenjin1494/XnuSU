@@ -34,19 +34,42 @@ struct ModulesView: View {
         List {
             if store.pendingRestart && store.status.connected {
                 Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .foregroundStyle(.orange)
-                        Text("存在待生效的模块更改")
-                            .font(.subheadline.bold())
-                        Spacer()
-                        Button("重启 SpringBoard") { confirmRespring = true }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        Button("重启设备") { confirmReboot = true }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                    VStack(alignment: .leading, spacing: 12) {
+                        PanelTitle(title: "模块更改待生效", symbol: "clock.fill", color: .orange)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) {
+                                Button {
+                                    confirmRespring = true
+                                } label: {
+                                    Text("重启 SpringBoard").fixedSize()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                Button(role: .destructive) {
+                                    confirmReboot = true
+                                } label: {
+                                    Text("重启设备").fixedSize()
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.red)
+                            }
+                            VStack(alignment: .leading, spacing: 10) {
+                                Button {
+                                    confirmRespring = true
+                                } label: {
+                                    Text("重启 SpringBoard").fixedSize()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                Button(role: .destructive) {
+                                    confirmReboot = true
+                                } label: {
+                                    Text("重启设备").fixedSize()
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.red)
+                            }
+                        }
                     }
+                    .padding(.vertical, 6)
                 }
             }
             if !store.modHealthWarnings.isEmpty {
@@ -83,127 +106,21 @@ struct ModulesView: View {
                     }
                     .padding(.vertical, 4)
                 } else if filteredModules.isEmpty {
-                    Text(store.diskModules.isEmpty ? "未发现已安装模块。" : "没有匹配的模块。")
-                        .foregroundStyle(.secondary)
+                    ContentUnavailableView(
+                        store.diskModules.isEmpty ? "尚未安装模块" : "没有匹配的模块",
+                        systemImage: store.diskModules.isEmpty ? "shippingbox" : "magnifyingglass",
+                        description: Text(store.diskModules.isEmpty
+                            ? (store.status.connected ? "轻点加号导入 ZIP 安装包。" : "请先检查内核连接。")
+                            : "试试其他模块名或 ID。")
+                    )
                 } else {
                     ForEach(filteredModules) { mod in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(mod.name.isEmpty ? mod.moduleId : mod.name)
-                                            .font(.headline)
-                                        Text("v\(mod.version) (\(mod.versionCode))")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text("\(mod.moduleId) · \(mod.author)")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(mod.removePending ? "待移除" : (mod.disabled ? "已禁用" : "已启用"))
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background((mod.removePending ? Color.red : (mod.disabled ? Color.orange : Color.green)).opacity(0.16), in: Capsule())
-                                if store.status.connected && !mod.removePending {
-                                    Toggle("", isOn: Binding(
-                                        get: { !mod.disabled },
-                                        set: { on in
-                                            store.queueModuleAction(
-                                                moduleId: mod.moduleId,
-                                                action: on ? UInt32(XNUSU_MOD_ACT_ENABLE.rawValue) : UInt32(XNUSU_MOD_ACT_DISABLE.rawValue),
-                                                label: on ? "启用" : "禁用"
-                                            )
-                                        }
-                                    ))
-                                    .labelsHidden()
-                                }
-                            }
-                            if !mod.description.isEmpty {
-                                Text(mod.description)
-                                    .font(.subheadline)
-                            }
-                            let modWarns = store.modHealthWarnings.filter { $0.moduleId == mod.moduleId }
-                            if !modWarns.isEmpty {
-                                ForEach(modWarns) { w in
-                                    Label(w.message, systemImage: w.level == "error" ? "xmark.octagon" : "exclamationmark.triangle")
-                                        .font(.caption)
-                                        .foregroundStyle(w.level == "error" ? .red : .orange)
-                                }
-                            }
-                            if store.status.connected && !mod.removePending {
-                                HStack(spacing: 12) {
-                                    if mod.hasAction {
-                                        Button {
-                                            actionBusyId = mod.moduleId
-                                            Task {
-                                                let res = await store.runModuleAction(moduleId: mod.moduleId)
-                                                actionBusyId = nil
-                                                actionTitle = "\(mod.name.isEmpty ? mod.moduleId : mod.name) · Action"
-                                                actionExitCode = res.exitCode
-                                                actionOutput = res.output.isEmpty ? "(无输出)" : res.output
-                                                showActionSheet = true
-                                            }
-                                        } label: {
-                                            if actionBusyId == mod.moduleId {
-                                                ProgressView().controlSize(.small)
-                                            } else {
-                                                Label("执行 Action", systemImage: "play.circle")
-                                            }
-                                        }
-                                        .font(.caption)
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                        .disabled(actionBusyId != nil)
-                                    }
-                                    if mod.hasWebroot {
-                                        Button {
-                                            webTarget = mod
-                                        } label: {
-                                            Label("面板", systemImage: "globe")
-                                        }
-                                        .font(.caption)
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                    }
-                                    if !mod.updateJson.isEmpty {
-                                        Button {
-                                            updateCheckingId = mod.moduleId
-                                            Task {
-                                                let res = await store.checkModuleUpdate(mod)
-                                                updateCheckingId = nil
-                                                updateResult = res.info
-                                                updateError = res.error
-                                                showUpdateAlert = true
-                                            }
-                                        } label: {
-                                            if updateCheckingId == mod.moduleId {
-                                                ProgressView().controlSize(.small)
-                                            } else {
-                                                Label("检查更新", systemImage: "arrow.down.circle")
-                                            }
-                                        }
-                                        .font(.caption)
-                                        .buttonStyle(.borderless)
-                                        .disabled(updateCheckingId != nil)
-                                    }
-                                    Spacer()
-                                    Button("标记移除", role: .destructive) {
-                                        removeTarget = mod
-                                    }
-                                    .font(.caption)
-                                    .buttonStyle(.borderless)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 3)
+                        moduleRow(mod)
                     }
                 }
             } header: {
                 HStack {
-                    Text("磁盘模块列表（\(store.diskModules.count)）")
+                    Text("已安装模块 · \(filteredModules.count) / \(store.diskModules.count)")
                     if store.pendingModActions > 0 {
                         Spacer()
                         Text("待处理队列：\(store.pendingModActions)")
@@ -213,7 +130,7 @@ struct ModulesView: View {
                 }
             }
 
-            Section("内核实时 Tweak 过滤器（\(store.tweaks.count) · gen \(store.tweaksGen)）") {
+            Section("Tweak 过滤器（\(store.tweaks.count) · 版本 \(store.tweaksGen)）") {
                 if let err = store.tweaksError {
                     Text("读取失败：\(err)").foregroundStyle(.red)
                 } else if !store.status.connected {
@@ -244,7 +161,7 @@ struct ModulesView: View {
                 }
             }
 
-            Section("内核实时 VFS Overlays（\(store.overlays.count) · gen \(store.overlaysGen)）") {
+            Section("VFS 覆盖规则（\(store.overlays.count) · 版本 \(store.overlaysGen)）") {
                 if let err = store.overlaysError {
                     Text("读取失败：\(err)").foregroundStyle(.red)
                 } else if !store.status.connected {
@@ -274,7 +191,7 @@ struct ModulesView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .managerList()
         .searchable(text: $searchText, prompt: "搜索模块名、ID 或简介")
         .task {
             store.fetchModHealth()
@@ -286,13 +203,11 @@ struct ModulesView: View {
                         Text("退出码：\(actionExitCode)")
                             .font(.subheadline.bold().monospaced())
                             .foregroundStyle(actionExitCode == 0 ? .green : .red)
-                        Text(actionOutput)
-                            .font(.caption.monospaced())
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
+                        Text(actionOutput).consoleText()
                     }
                     .padding(16)
                 }
+                .background(ManagerStyle.canvas)
                 .navigationTitle(actionTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -326,7 +241,7 @@ struct ModulesView: View {
                     Button {
                         showInstaller = true
                     } label: {
-                        Label("安装模块", systemImage: "plus.square.on.square")
+                        Label("安装模块", systemImage: "plus")
                     }
                     .disabled(store.installInProgress)
                 }
@@ -377,5 +292,113 @@ struct ModulesView: View {
         } message: {
             Text("xnusud 将在下次扫描时清理该模块目录及其关联规则。")
         }
+    }
+
+    private func moduleRow(_ mod: ModuleDiskItem) -> some View {
+        let name = mod.name.isEmpty ? mod.moduleId : mod.name
+        let color = mod.removePending ? Color.red : mod.disabled ? .secondary : ManagerStyle.accent
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                SymbolTile(symbol: mod.removePending ? "trash" : "shippingbox.fill", color: color, size: 44)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).font(.headline)
+                    Text(mod.moduleId).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if store.status.connected && !mod.removePending {
+                    Toggle("启用\(name)", isOn: Binding(
+                        get: { !mod.disabled },
+                        set: { on in
+                            store.queueModuleAction(
+                                moduleId: mod.moduleId,
+                                action: on ? UInt32(XNUSU_MOD_ACT_ENABLE.rawValue) : UInt32(XNUSU_MOD_ACT_DISABLE.rawValue),
+                                label: on ? "启用" : "禁用"
+                            )
+                        }
+                    ))
+                    .labelsHidden()
+                }
+            }
+            FlowRow(spacing: 6) {
+                Tag(text: mod.removePending ? "待移除" : mod.disabled ? "已禁用" : "已启用", color: color)
+                Tag(text: "v\(mod.version) (\(mod.versionCode))", color: .secondary)
+                if !mod.author.isEmpty { Tag(text: mod.author, color: .secondary) }
+            }
+            if !mod.description.isEmpty {
+                Text(mod.description)
+                    .font(.subheadline)
+            }
+            let modWarns = store.modHealthWarnings.filter { $0.moduleId == mod.moduleId }
+            if !modWarns.isEmpty {
+                ForEach(modWarns) { w in
+                    Label(w.message, systemImage: w.level == "error" ? "xmark.octagon" : "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(w.level == "error" ? .red : .orange)
+                }
+            }
+            if store.status.connected && !mod.removePending {
+                Divider()
+                FlowRow(spacing: 10) {
+                    if mod.hasAction {
+                        Button {
+                            actionBusyId = mod.moduleId
+                            Task {
+                                let res = await store.runModuleAction(moduleId: mod.moduleId)
+                                actionBusyId = nil
+                                actionTitle = "\(mod.name.isEmpty ? mod.moduleId : mod.name) · Action"
+                                actionExitCode = res.exitCode
+                                actionOutput = res.output.isEmpty ? "(无输出)" : res.output
+                                showActionSheet = true
+                            }
+                        } label: {
+                            if actionBusyId == mod.moduleId {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("执行 Action", systemImage: "play.circle")
+                            }
+                        }
+                        .font(.subheadline)
+                        .buttonStyle(.bordered)
+                        .disabled(actionBusyId != nil)
+                    }
+                    if mod.hasWebroot {
+                        Button {
+                            webTarget = mod
+                        } label: {
+                            Label("面板", systemImage: "globe")
+                        }
+                        .font(.subheadline)
+                        .buttonStyle(.bordered)
+                    }
+                    if !mod.updateJson.isEmpty {
+                        Button {
+                            updateCheckingId = mod.moduleId
+                            Task {
+                                let res = await store.checkModuleUpdate(mod)
+                                updateCheckingId = nil
+                                updateResult = res.info
+                                updateError = res.error
+                                showUpdateAlert = true
+                            }
+                        } label: {
+                            if updateCheckingId == mod.moduleId {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("检查更新", systemImage: "arrow.down.circle")
+                            }
+                        }
+                        .font(.subheadline)
+                        .buttonStyle(.bordered)
+                        .disabled(updateCheckingId != nil)
+                    }
+                    Button("标记移除", role: .destructive) {
+                        removeTarget = mod
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                }
+            }
+        }
+        .padding(.vertical, 10)
     }
 }
