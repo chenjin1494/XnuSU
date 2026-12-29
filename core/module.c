@@ -77,6 +77,13 @@ int xnusu_module_parse_prop(const char *text, size_t len, xnusu_module_meta_t *o
             copy_trimmed(out->author, sizeof(out->author), val, val_len);
         } else if (strcmp(key, "description") == 0) {
             copy_trimmed(out->description, sizeof(out->description), val, val_len);
+        } else if (strcmp(key, "updateJson") == 0) {
+            char url[XNUSU_PATH_MAX];
+            copy_trimmed(url, sizeof(url), val, val_len);
+            if (url[0] != '\0') {
+                if (strncmp(url, "https://", 8) != 0) return XNUSU_ERR_INVALID;
+                memcpy(out->update_json, url, strlen(url) + 1u);
+            }
         }
     }
     if (!xnusu_module_id_valid(out->id)) return XNUSU_ERR_INVALID;

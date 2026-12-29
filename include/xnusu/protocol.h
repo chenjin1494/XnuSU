@@ -35,6 +35,12 @@ typedef enum {
     XNUSU_CMD_QUEUE_MOD_ACTION    = 16,
     XNUSU_CMD_POP_MOD_ACTION      = 17,
     XNUSU_CMD_GET_SYNC_STATE      = 18,
+    XNUSU_CMD_RPC_SUBMIT          = 19,
+    XNUSU_CMD_RPC_POP             = 20,
+    XNUSU_CMD_RPC_COMPLETE        = 21,
+    XNUSU_CMD_RPC_FETCH           = 22,
+    XNUSU_CMD_BLOB_PUT_CHUNK      = 23,
+    XNUSU_CMD_BLOB_GET_CHUNK      = 24,
 } xnusu_cmd_t;
 
 typedef enum {
@@ -122,8 +128,73 @@ typedef struct {
     uint32_t manual_safe_active;
     uint32_t manual_safe_reason;
     uint32_t pending_mod_actions;
-    uint32_t reserved;
+    uint32_t pending_rpcs;
 } xnusu_sync_state_resp_t;
+
+typedef enum {
+    XNUSU_RPC_MOD_INSTALL      = 1,
+    XNUSU_RPC_RESPRING         = 2,
+    XNUSU_RPC_REBOOT           = 3,
+    XNUSU_RPC_LIST_APPS        = 4,
+    XNUSU_RPC_GET_MOD_HEALTH   = 5,
+    XNUSU_RPC_DISABLE_ALL_MODS = 6,
+    XNUSU_RPC_GET_PROFILES     = 7,
+    XNUSU_RPC_SET_PROFILES     = 8,
+    XNUSU_RPC_MOD_ACTION       = 9,
+    XNUSU_RPC_MOD_CFG_GET      = 10,
+    XNUSU_RPC_MOD_CFG_SET      = 11,
+    XNUSU_RPC_EXPORT_BACKUP    = 12,
+    XNUSU_RPC_IMPORT_BACKUP    = 13,
+    XNUSU_RPC_EXPORT_BUGREPORT = 14,
+} xnusu_rpc_op_t;
+
+typedef enum {
+    XNUSU_RPC_ST_NONE    = 0,
+    XNUSU_RPC_ST_PENDING = 1,
+    XNUSU_RPC_ST_DONE    = 2,
+} xnusu_rpc_state_t;
+
+typedef struct {
+    uint32_t req_id;       /* Assigned by kernel on submit; echoed on pop/complete/fetch */
+    uint32_t op;           /* xnusu_rpc_op_t */
+    uint32_t transfer_id;  /* Optional upload blob transfer_id (0 if none) */
+    uint32_t data_len;     /* Inline request bytes following header (<= XNUSU_RPC_INLINE_MAX) */
+    char     meta[XNUSU_RPC_META_MAX]; /* Short string arg (module_id / key) */
+} xnusu_rpc_req_hdr_t;
+
+typedef struct {
+    uint32_t req_id;
+    uint32_t state;        /* xnusu_rpc_state_t */
+    int32_t  err_code;     /* xnusu_err_t */
+    int32_t  exit_code;    /* Subprocess exit code or 0 */
+    uint32_t transfer_id;  /* Optional download blob transfer_id (0 if inline only) */
+    uint32_t data_len;     /* Inline response bytes following header (<= XNUSU_RPC_INLINE_MAX) */
+} xnusu_rpc_resp_hdr_t;
+
+/* Fixed-size request header for BLOB_PUT_CHUNK (dir=0 upload by manager, dir=1 download by uid=0). */
+typedef struct {
+    uint32_t transfer_id;
+    uint32_t direction;    /* 0 = manager -> daemon upload, 1 = daemon -> manager download */
+    uint32_t offset;
+    uint32_t total_len;
+    uint32_t chunk_len;
+    uint32_t flags;        /* bit 0 = finalize & verify sha256 */
+    uint8_t  sha256[32];   /* Expected SHA-256 of full blob when flags & 1 */
+} xnusu_blob_put_hdr_t;
+
+typedef struct {
+    uint32_t transfer_id;
+    uint32_t direction;    /* 0 = upload slot, 1 = download slot */
+    uint32_t offset;
+    uint32_t max_len;      /* <= XNUSU_BLOB_CHUNK_MAX */
+} xnusu_blob_get_req_t;
+
+typedef struct {
+    uint32_t transfer_id;
+    uint32_t offset;
+    uint32_t total_len;
+    uint32_t chunk_len;
+} xnusu_blob_get_resp_hdr_t;
 
 uint32_t xnusu_crc32(const uint8_t *data, size_t len);
 void     xnusu_encode_hdr(uint8_t out[XNUSU_HDR_BYTES], const xnusu_msg_hdr_t *hdr);

@@ -89,6 +89,56 @@ struct TweakFilterItem: Identifiable, Hashable {
     let execs: [String]
 }
 
+enum XnuSUModFlag {
+    static let customize: UInt32 = 1 << 8
+    static let uninstall: UInt32 = 1 << 9
+    static let action: UInt32    = 1 << 10
+    static let webroot: UInt32   = 1 << 11
+}
+
+struct RuleTemplate: Identifiable, Codable, Hashable {
+    let id: String
+    let name: String
+    let profile: UInt32
+    var isBuiltin: Bool = false
+
+    static let builtins: [RuleTemplate] = [
+        .init(id: "builtin-tweak", name: "仅 Tweak 集成", profile: XnuSUProfile.tweakInject, isBuiltin: true),
+        .init(id: "builtin-root", name: "标准 Root", profile: XnuSUProfile.root | XnuSUProfile.moduleView, isBuiltin: true),
+        .init(id: "builtin-dev", name: "全功能开发", profile: XnuSUProfile.root | XnuSUProfile.moduleView | XnuSUProfile.tweakInject | XnuSUProfile.fullFS | XnuSUProfile.noSandbox, isBuiltin: true),
+        .init(id: "builtin-mgr", name: "管理器", profile: XnuSUProfile.manager, isBuiltin: true),
+    ]
+}
+
+struct ModHealthWarning: Identifiable, Hashable {
+    let id = UUID()
+    let moduleId: String
+    let level: String
+    let message: String
+}
+
+struct AppEntry: Identifiable, Hashable {
+    var id: String { execPath }
+    let name: String
+    let bundleId: String
+    let execPath: String
+    let realPath: String
+    let cdhash: String
+    let signingId: String
+    let teamId: String
+    let isSystem: Bool
+    let readable: Bool
+}
+
+struct ModuleUpdateInfo: Identifiable {
+    let id: String
+    let version: String
+    let versionCode: UInt32
+    let zipUrl: String
+    let changelog: String
+    let hasUpdate: Bool
+}
+
 struct ModuleDiskItem: Identifiable, Hashable {
     var id: String { moduleId }
     let moduleId: String
@@ -97,9 +147,15 @@ struct ModuleDiskItem: Identifiable, Hashable {
     let versionCode: UInt32
     let author: String
     let description: String
+    let updateJson: String
     let flags: UInt32
     let disabled: Bool
     let removePending: Bool
+
+    var hasCustomize: Bool { (flags & XnuSUModFlag.customize) != 0 }
+    var hasUninstall: Bool { (flags & XnuSUModFlag.uninstall) != 0 }
+    var hasAction: Bool { (flags & XnuSUModFlag.action) != 0 }
+    var hasWebroot: Bool { (flags & XnuSUModFlag.webroot) != 0 }
 }
 
 struct KernelStatusSnapshot {
@@ -207,7 +263,7 @@ private struct DecodedSnapshot {
 private func fetchSnapshotBackground() -> DecodedSnapshot {
     let ptr = UnsafeMutablePointer<xnusu_mgr_snapshot_t>.allocate(capacity: 1)
     ptr.initialize(to: xnusu_mgr_snapshot_t())
-    var klogBuf = [CChar](repeating: 0, count: Int(XNUSU_LOG_RING_BYTES))
+    var klogBuf = [CChar](repeating: 0, count: Int(XNUSU_LOG_RING_BYTES) + 1)
     var flogBuf = [CChar](repeating: 0, count: 8192)
     defer {
         ptr.deinitialize(count: 1)
@@ -335,6 +391,7 @@ private func fetchSnapshotBackground() -> DecodedSnapshot {
                         versionCode: m.version_code,
                         author: cString(m.author),
                         description: cString(m.description),
+                        updateJson: cString(m.update_json),
                         flags: m.flags,
                         disabled: m.disabled != 0,
                         removePending: m.remove_pending != 0
@@ -404,10 +461,68 @@ final class XnuSUStore: ObservableObject {
     @Published var selfGid: UInt32 = 0
     @Published var selfPid: UInt32 = 0
     @Published var pendingModActions: UInt32 = 0
+    @Published var pendingRestart = false
+    @Published var installInProgress = false
+    @Published var modHealthWarnings: [ModHealthWarning] = []
+    @Published var customTemplates: [RuleTemplate] = []
     @Published var bannerMessage: String?
     @Published var bannerIsError = false
     @Published var lastRefresh: Date?
     @Published var isBusy = false
+
+    nonisolated private static func callRpcRaw(
+        op: UInt32,
+        meta: String? = nil,
+        reqData: Data? = nil,
+        timeoutMs: Int32 = 25000
+    ) -> (rc: Int32, errCode: Int32, exitCode: Int32, osErr: Int32, data: Data?) {
+        var outBuf = [CChar](repeating: 0, count: Int(XNUSU_RPC_INLINE_MAX))
+        var dnTid: UInt32 = 0
+        var exitCode: Int32 = 0
+        var errCode: Int32 = 0
+        var osErr: Int32 = 0
+        let rc: Int32 = {
+            if let reqData, !reqData.isEmpty {
+                return reqData.withUnsafeBytes { raw in
+                    let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    if let meta {
+                        return meta.withCString { mc in
+                            xnusu_mgr_rpc_exec(op, mc, ptr, reqData.count, timeoutMs,
+                                               &outBuf, outBuf.count, &dnTid, &exitCode, &errCode, &osErr)
+                        }
+                    }
+                    return xnusu_mgr_rpc_exec(op, nil, ptr, reqData.count, timeoutMs,
+                                              &outBuf, outBuf.count, &dnTid, &exitCode, &errCode, &osErr)
+                }
+            }
+            if let meta {
+                return meta.withCString { mc in
+                    xnusu_mgr_rpc_exec(op, mc, nil, 0, timeoutMs,
+                                       &outBuf, outBuf.count, &dnTid, &exitCode, &errCode, &osErr)
+                }
+            }
+            return xnusu_mgr_rpc_exec(op, nil, nil, 0, timeoutMs,
+                                      &outBuf, outBuf.count, &dnTid, &exitCode, &errCode, &osErr)
+        }()
+        if rc != 0 {
+            return (rc, errCode, exitCode, osErr, nil)
+        }
+        if dnTid != 0 {
+            var bptr: UnsafeMutablePointer<UInt8>?
+            var blen: Int = 0
+            var berr: Int32 = 0
+            let drc = xnusu_mgr_blob_download(dnTid, &bptr, &blen, &berr)
+            if drc == 0, let p = bptr, blen > 0 {
+                let d = Data(bytes: p, count: blen)
+                xnusu_mgr_free_buf(p)
+                return (0, errCode, exitCode, 0, d)
+            }
+            if let p = bptr { xnusu_mgr_free_buf(p) }
+            return (drc, errCode, exitCode, berr, nil)
+        }
+        let text = String(cString: outBuf)
+        return (0, errCode, exitCode, osErr, text.data(using: .utf8))
+    }
 
     func refreshAll() {
         guard !isBusy else { return }
@@ -513,11 +628,344 @@ final class XnuSUStore: ObservableObject {
             xnusu_mgr_queue_mod_action(cstr, action, &err)
         }
         if rc == 0 {
-            showBanner("已提交模块 \(moduleId) 操作（\(label)），xnusud 将于数秒内执行", isError: false)
+            pendingRestart = true
+            showBanner("已提交模块 \(moduleId) 操作（\(label)），xnusud 将于数秒内执行；重启 SpringBoard 后生效", isError: false)
         } else {
             showBanner("提交模块操作失败：\(xnusuErrLabel(rc, errno: err))", isError: true)
         }
         refreshAll()
+    }
+
+    func installModuleZip(from url: URL) {
+        installInProgress = true
+        let scoped = url.startAccessingSecurityScopedResource()
+        Task.detached(priority: .userInitiated) {
+            defer {
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            }
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch {
+                await MainActor.run {
+                    self.installInProgress = false
+                    self.showBanner("读取安装包失败：\(error.localizedDescription)", isError: true)
+                }
+                return
+            }
+            var outBuf = [CChar](repeating: 0, count: 4096)
+            var osErr: Int32 = 0
+            let rc: Int32 = data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    return Int32(XNUSU_ERR_INVALID.rawValue)
+                }
+                return xnusu_mgr_install_zip(base, data.count, &outBuf, outBuf.count, &osErr)
+            }
+            let jsonText = String(cString: outBuf)
+            var msg = jsonText.isEmpty ? xnusuErrLabel(rc, errno: osErr) : jsonText
+            if let jdata = jsonText.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: jdata) as? [String: Any],
+               let m = obj["message"] as? String {
+                msg = m
+            }
+            let finalMsg = msg
+            await MainActor.run {
+                self.installInProgress = false
+                if rc == 0 {
+                    self.pendingRestart = true
+                    self.showBanner(finalMsg + "（重启 SpringBoard 后生效）", isError: false)
+                } else {
+                    self.showBanner("安装失败：\(finalMsg)", isError: true)
+                }
+                self.refreshAll()
+            }
+        }
+    }
+
+    func requestRespring() {
+        Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_RESPRING.rawValue), timeoutMs: 15000)
+            await MainActor.run {
+                if r.rc == 0 && r.errCode == 0 {
+                    self.pendingRestart = false
+                    self.showBanner("已向 SpringBoard 发送重启信号", isError: false)
+                } else {
+                    self.showBanner("Respring 失败：\(xnusuErrLabel(r.rc != 0 ? r.rc : r.errCode, errno: r.osErr))", isError: true)
+                }
+            }
+        }
+    }
+
+    func requestReboot() {
+        Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_REBOOT.rawValue), timeoutMs: 15000)
+            await MainActor.run {
+                if r.rc == 0 && r.errCode == 0 {
+                    self.showBanner("已提交整机重启请求", isError: false)
+                } else {
+                    self.showBanner("重启失败：\(xnusuErrLabel(r.rc != 0 ? r.rc : r.errCode, errno: r.osErr))", isError: true)
+                }
+            }
+        }
+    }
+
+    func fetchModHealth() {
+        guard status.connected else { return }
+        Task.detached(priority: .utility) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_GET_MOD_HEALTH.rawValue), timeoutMs: 10000)
+            var warnings: [ModHealthWarning] = []
+            var pending = false
+            if r.rc == 0, let d = r.data,
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                pending = ((obj["pending_restart"] as? Int) ?? 0) != 0
+                if let arr = obj["warnings"] as? [[String: Any]] {
+                    for item in arr {
+                        let mid = item["id"] as? String ?? ""
+                        let lvl = item["level"] as? String ?? "warn"
+                        let msg = item["message"] as? String ?? ""
+                        warnings.append(ModHealthWarning(moduleId: mid, level: lvl, message: msg))
+                    }
+                }
+            }
+            let finalWarnings = warnings
+            let finalPending = pending
+            await MainActor.run {
+                self.modHealthWarnings = finalWarnings
+                if finalPending { self.pendingRestart = true }
+            }
+        }
+    }
+
+    func loadCustomTemplates() {
+        guard status.connected else { return }
+        Task.detached(priority: .utility) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_GET_PROFILES.rawValue), timeoutMs: 10000)
+            var loaded: [RuleTemplate] = []
+            if r.rc == 0, let d = r.data,
+               let dec = try? JSONDecoder().decode([RuleTemplate].self, from: d) {
+                loaded = dec.filter { !$0.isBuiltin }
+            }
+            let finalLoaded = loaded
+            await MainActor.run {
+                self.customTemplates = finalLoaded
+            }
+        }
+    }
+
+    func saveCustomTemplate(name: String, profile: UInt32) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var next = customTemplates
+        next.append(RuleTemplate(id: UUID().uuidString, name: trimmed, profile: profile, isBuiltin: false))
+        persistCustomTemplates(next)
+    }
+
+    func deleteCustomTemplate(id: String) {
+        let next = customTemplates.filter { $0.id != id }
+        persistCustomTemplates(next)
+    }
+
+    private func persistCustomTemplates(_ next: [RuleTemplate]) {
+        guard let payload = try? JSONEncoder().encode(next) else { return }
+        Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_SET_PROFILES.rawValue), reqData: payload, timeoutMs: 12000)
+            await MainActor.run {
+                if r.rc == 0 && r.errCode == 0 {
+                    self.customTemplates = next
+                    self.showBanner("已保存能力模板", isError: false)
+                } else {
+                    self.showBanner("保存模板失败：\(xnusuErrLabel(r.rc != 0 ? r.rc : r.errCode, errno: r.osErr))", isError: true)
+                }
+            }
+        }
+    }
+
+    func fetchInstalledApps() async -> (apps: [AppEntry], error: String?) {
+        await Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_LIST_APPS.rawValue), timeoutMs: 30000)
+            guard r.rc == 0, r.errCode == 0, let d = r.data else {
+                return ([], xnusuErrLabel(r.rc != 0 ? r.rc : r.errCode, errno: r.osErr))
+            }
+            guard let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else {
+                return ([], "解析应用列表 JSON 失败")
+            }
+            let items: [AppEntry] = arr.compactMap { dict in
+                guard let execPath = dict["exec_path"] as? String, !execPath.isEmpty else { return nil }
+                return AppEntry(
+                    name: dict["name"] as? String ?? execPath,
+                    bundleId: dict["bundle_id"] as? String ?? "",
+                    execPath: execPath,
+                    realPath: dict["real_path"] as? String ?? execPath,
+                    cdhash: dict["cdhash"] as? String ?? "",
+                    signingId: dict["signing_id"] as? String ?? "",
+                    teamId: dict["team_id"] as? String ?? "",
+                    isSystem: dict["is_system"] as? Bool ?? false,
+                    readable: dict["readable"] as? Bool ?? false
+                )
+            }
+            return (items, nil)
+        }.value
+    }
+
+    func disableAllModsAndRespring() {
+        Task.detached(priority: .userInitiated) {
+            let r1 = Self.callRpcRaw(op: UInt32(XNUSU_RPC_DISABLE_ALL_MODS.rawValue), timeoutMs: 15000)
+            if r1.rc != 0 || r1.errCode != 0 {
+                await MainActor.run {
+                    self.showBanner("禁用全部模块失败：\(xnusuErrLabel(r1.rc != 0 ? r1.rc : r1.errCode, errno: r1.osErr))", isError: true)
+                }
+                return
+            }
+            let _ = Self.callRpcRaw(op: UInt32(XNUSU_RPC_RESPRING.rawValue), timeoutMs: 15000)
+            await MainActor.run {
+                self.pendingRestart = false
+                self.showBanner("已禁用全部模块并重启 SpringBoard", isError: false)
+                self.refreshAll()
+            }
+        }
+    }
+
+    func runModuleAction(moduleId: String, args: [String] = []) async -> (ok: Bool, exitCode: Int32, output: String) {
+        let reqData = args.isEmpty ? nil : args.joined(separator: "\n").data(using: .utf8)
+        return await Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_MOD_ACTION.rawValue), meta: moduleId, reqData: reqData, timeoutMs: 25000)
+            if r.rc != 0 {
+                return (false, -1, xnusuErrLabel(r.rc, errno: r.osErr))
+            }
+            if let d = r.data,
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                let ok = obj["ok"] as? Bool ?? (r.errCode == 0 && r.exitCode == 0)
+                let ec = Int32((obj["exit_code"] as? Int) ?? Int(r.exitCode))
+                let out = obj["output"] as? String ?? ""
+                return (ok, ec, out)
+            }
+            return (r.errCode == 0 && r.exitCode == 0, r.exitCode, String(data: r.data ?? Data(), encoding: .utf8) ?? "")
+        }.value
+    }
+
+    func getModuleConfig(moduleId: String) async -> String {
+        await Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_MOD_CFG_GET.rawValue), meta: moduleId, timeoutMs: 12000)
+            if r.rc == 0, let d = r.data, let s = String(data: d, encoding: .utf8), !s.isEmpty {
+                return s
+            }
+            return "{}"
+        }.value
+    }
+
+    func setModuleConfig(moduleId: String, json: String) async -> (ok: Bool, message: String) {
+        guard let d = json.data(using: .utf8), d.count <= 40 * 1024 else {
+            return (false, "配置超出 40 KiB 限制")
+        }
+        return await Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_MOD_CFG_SET.rawValue), meta: moduleId, reqData: d, timeoutMs: 12000)
+            if r.rc == 0 && r.errCode == 0 {
+                return (true, "ok")
+            }
+            return (false, xnusuErrLabel(r.rc != 0 ? r.rc : r.errCode, errno: r.osErr))
+        }.value
+    }
+
+    func exportBackupJson() async -> (url: URL?, error: String?) {
+        await Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_EXPORT_BACKUP.rawValue), timeoutMs: 25000)
+            guard r.rc == 0, r.errCode == 0, let d = r.data else {
+                return (nil, xnusuErrLabel(r.rc != 0 ? r.rc : r.errCode, errno: r.osErr))
+            }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("xnusu-backup.json")
+            do {
+                try d.write(to: tmp, options: .atomic)
+                return (tmp, nil)
+            } catch {
+                return (nil, error.localizedDescription)
+            }
+        }.value
+    }
+
+    func importBackupJson(from url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        Task.detached(priority: .userInitiated) {
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch {
+                await MainActor.run {
+                    self.showBanner("读取备份文件失败：\(error.localizedDescription)", isError: true)
+                }
+                return
+            }
+            guard data.count <= 40 * 1024 else {
+                await MainActor.run {
+                    self.showBanner("备份文件超过 40 KiB 内联上限", isError: true)
+                }
+                return
+            }
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_IMPORT_BACKUP.rawValue), reqData: data, timeoutMs: 25000)
+            var msg = xnusuErrLabel(r.rc != 0 ? r.rc : r.errCode, errno: r.osErr)
+            if let d = r.data,
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let m = obj["message"] as? String {
+                msg = m
+            }
+            let finalMsg = msg
+            await MainActor.run {
+                if r.rc == 0 && r.errCode == 0 {
+                    self.pendingRestart = true
+                    self.showBanner(finalMsg, isError: false)
+                    self.refreshAll()
+                } else {
+                    self.showBanner("恢复备份失败：\(finalMsg)", isError: true)
+                }
+            }
+        }
+    }
+
+    func exportBugreportZip() async -> (url: URL?, error: String?) {
+        await Task.detached(priority: .userInitiated) {
+            let r = Self.callRpcRaw(op: UInt32(XNUSU_RPC_EXPORT_BUGREPORT.rawValue), timeoutMs: 30000)
+            guard r.rc == 0, r.errCode == 0, let d = r.data, !d.isEmpty else {
+                return (nil, xnusuErrLabel(r.rc != 0 ? r.rc : r.errCode, errno: r.osErr))
+            }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("xnusu-bugreport.zip")
+            do {
+                try d.write(to: tmp, options: .atomic)
+                return (tmp, nil)
+            } catch {
+                return (nil, error.localizedDescription)
+            }
+        }.value
+    }
+
+    func checkModuleUpdate(_ mod: ModuleDiskItem) async -> (info: ModuleUpdateInfo?, error: String?) {
+        guard let url = URL(string: mod.updateJson), url.scheme == "https" else {
+            return (nil, "updateJson 不是有效的 HTTPS 地址")
+        }
+        do {
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return (nil, "HTTP \(http.statusCode)")
+            }
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return (nil, "updateJson 格式无效")
+            }
+            let ver = obj["version"] as? String ?? ""
+            let vc = UInt32((obj["versionCode"] as? Int) ?? 0)
+            let zipUrl = obj["zipUrl"] as? String ?? ""
+            let changelog = obj["changelog"] as? String ?? ""
+            return (ModuleUpdateInfo(
+                id: mod.moduleId,
+                version: ver,
+                versionCode: vc,
+                zipUrl: zipUrl,
+                changelog: changelog,
+                hasUpdate: vc > mod.versionCode
+            ), nil)
+        } catch {
+            return (nil, error.localizedDescription)
+        }
     }
 
     func nextRuleId() -> UInt32 {

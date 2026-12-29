@@ -20,7 +20,8 @@ boot (xnusu=1)
        │    ├─ .safe_mode present  -> Safe Mode (reason=1)
        │    └─ boot_attempts >= 2  -> Safe Mode (reason=3)
        ├─ scan modules/ (handle remove/disable/update, collect overlay/ & tweaks/)
-       ├─ push safe mode, allowlist, overlays -> kernel kctl org.unixnu.xnusu
+       ├─ emit modules/.tweak-manifest.plist (fast path for XnuSULoader.dylib)
+       ├─ push safe mode, allowlist, overlays, tweak_filters -> kernel kctl org.unixnu.xnusu
        ├─ if not Safe Mode:
        │    ├─ post-fs-data (native Mach-O preferred, 15s timeout)
        │    ├─ service      (async, tracked via kqueue EVFILT_PROC NOTE_EXIT)
@@ -28,11 +29,13 @@ boot (xnusu=1)
        └─ mark boot completed (resets boot_attempts=0; keeps boot-loop Safe Mode until operator clears it)
 ```
 
+Before `launchd` executes, `xnusu_boot_preload_from_disk()` also preloads persisted `allowlist.bin`, `overlays.bin`, and `tweaks.bin` (skipped when `.safe_mode` exists or `boot_attempts >= 2`, reported as `pre=1` in `kern.unixnu_xnusu_diag`). On cold boot, `xnusud` checks `sb_exec=1/0` / `injects=0` and performs a one-shot `SpringBoard` restart if the initial exec hit `csvnode_get_blob()==NULL`.
+
 ## 3. Coexistence & Migration from `jb=1`
 
 - `jb=1` continues using `/private/var/db/.sysdata.9c4e7a2b` untouched.
 - `xnusu=1` uses `/private/var/db/.xnusu.4b8f1d7c` and `org.unixnu.xnusu`.
-- Once verified on hardware via `boot_b`, `jb=1` can be turned off and SpringBoard tweaks (`ShengFullScreenFix`, `ShengOrientationFix`) migrated into XnuSU modules with `XNUSU_PROF_TWEAK_INJECT` scoped strictly to `com.apple.springboard`.
+- Standalone `jb=0 xnusu=1` takeover is live-verified: `modules/sheng-display-fixes/` packages `ShengFullScreenFix.dylib` and `ShengOrientationFix.dylib` under zero-root `SpringBoard` rule `id=2` (`mode=signing-id`, `sid=com.apple.springboard`, `profile=0x6`).
 
 ## 4. Known Boundaries
 
@@ -41,4 +44,15 @@ boot (xnusu=1)
 - `overlay/` VFS redirection applies to standalone paths/assets/tools; it does not replace binaries mapped from the dyld shared cache.
 - Kernel subsystem (`kernel/xnusu_kernel.inc`) is generated into `UniXNU-sheng/patches/xnu-12377/sheng-xnusu.patch` via `scripts/sync-kernel-patch.py` and wired into `UniXNU-sheng/patches/xnu-12377/series` (gated by `xnusu=1`).
 - `XNUSU_PROF_PLATFORM_BIN` (`1<<5`) is reserved in the protocol and not yet consumed in-kernel.
-- In-kernel `tweaks/*.plist` filter push-down is planned for Stage 2B.
+- In-kernel `tweaks/*.plist` filter push-down (`XSTF` / `SET_TWEAK_FILTERS` / `GET_TWEAK_FILTERS`) and `.tweak-manifest.plist` are implemented and live-verified. See [MODULE_DEV.md](MODULE_DEV.md) for the module development guide.
+
+## 5. Stage 3 Data Layout & Security Boundaries
+
+- **Persistent directories under `<XNUSU_ROOT>`**:
+  - `moddata/<id>/` (`0700` / `config.json` `0600`): isolated per-module persistent data preserved across `.zip` upgrades.
+  - `var/staging/` (`0700`): temporary extraction directory (`<id>.new` / `<id>.bak`) for atomic install/upgrade swaps.
+  - `var/run/mod-health.json` (`0600`): daemon scan warnings (`pending_restart`, `warnings[]`).
+  - `profiles.json` (`0600`): custom Manager capability templates (`<= 40 KiB`).
+- **Zero-root Manager preserved**: `XnuSUManager` holds only `application-identifier` and communicates solely over `org.unixnu.xnusu` kctl (`1..24`). `xnusu_k_manager_allow_hidden_path()` remains restricted to `/modules/*` (read-only); `moddata/`, `var/log/`, `allowlist.bin`, and `profiles.json` stay hidden from the Manager sandbox.
+- **Offline module WebUI**: `ModuleWebUIView` serves `<root>/modules/<id>/webroot/` via `xnusu-mod://<id>/` with `realpath` prefix confinement, `HTTPURLResponse`, visible error fallback, and `http/https` blocking. Its `window.xnusu` JS Bridge exposes only `getEnv`, `getConfig`, `setConfig`, `runAction`, and `requestRespring` (confirmed) — never arbitrary `ksu.exec` shell access.
+- **Low-memory app scan**: `daemon/app_scan.m` streams Mach-O headers, `SuperBlob` index, and best `CodeDirectory` in `64 KiB` `pread()` chunks with incremental SHA-256 (supporting signatures up to `64 MiB` at `< 100 KiB` peak RAM, covering WeChat and Bilibili HD).

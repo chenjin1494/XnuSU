@@ -6,6 +6,20 @@ struct AllowlistView: View {
     @State private var editingRule: AllowRuleItem?
     @State private var showEditor = false
     @State private var deleteTarget: AllowRuleItem?
+    @State private var searchText = ""
+
+    private var filteredRules: [AllowRuleItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return store.rules }
+        return store.rules.filter {
+            $0.execPath.localizedCaseInsensitiveContains(q) ||
+            $0.signingId.localizedCaseInsensitiveContains(q) ||
+            $0.teamId.localizedCaseInsensitiveContains(q) ||
+            $0.note.localizedCaseInsensitiveContains(q) ||
+            $0.cdhashHex.localizedCaseInsensitiveContains(q) ||
+            String($0.ruleId).contains(q)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,12 +35,17 @@ struct AllowlistView: View {
                         Section { Text("读取白名单失败：\(err)").foregroundStyle(.red) }
                     }
                     Section {
-                        ForEach(store.rules) { rule in
-                            ruleRow(rule)
+                        if filteredRules.isEmpty {
+                            Text(store.rules.isEmpty ? "当前无白名单规则。" : "没有匹配的规则。")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(filteredRules) { rule in
+                                ruleRow(rule)
+                            }
                         }
                     } header: {
                         HStack {
-                            Text("实时内核白名单（\(store.rules.count) 条 · gen \(store.rulesGen)）")
+                            Text("实时内核白名单（\(filteredRules.count)/\(store.rules.count) 条 · gen \(store.rulesGen)）")
                             Spacer()
                             Button {
                                 editingRule = nil
@@ -39,6 +58,10 @@ struct AllowlistView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .searchable(text: $searchText, prompt: "搜索路径、ID、备注或 CDHash")
+                .task {
+                    store.loadCustomTemplates()
+                }
             }
         }
         .sheet(isPresented: $showEditor) {
@@ -161,6 +184,9 @@ private struct RuleEditorSheet: View {
     @State private var note: String
     @State private var profile: UInt32
     @State private var validationError: String?
+    @State private var showAppPicker = false
+    @State private var showSaveTpl = false
+    @State private var newTplName = ""
 
     init(store: XnuSUStore, initial: AllowRuleItem?, defaultId: UInt32) {
         self.store = store
@@ -179,6 +205,46 @@ private struct RuleEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("快速填充与模板") {
+                    Button {
+                        showAppPicker = true
+                    } label: {
+                        Label("从已安装应用选择...", systemImage: "app.badge.checkmark")
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(RuleTemplate.builtins + store.customTemplates) { tpl in
+                                HStack(spacing: 4) {
+                                    Button(tpl.name) {
+                                        profile = tpl.profile
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    if !tpl.isBuiltin {
+                                        Button {
+                                            store.deleteCustomTemplate(id: tpl.id)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            Button {
+                                newTplName = ""
+                                showSaveTpl = true
+                            } label: {
+                                Label("存为模板", systemImage: "bookmark.badge.plus")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
                 Section("基础信息") {
                     TextField("规则 ID (> 0)", text: $ruleIdText)
                         .keyboardType(.numberPad)
@@ -243,6 +309,34 @@ private struct RuleEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { save() }
                 }
+            }
+            .sheet(isPresented: $showAppPicker) {
+                AppPickerSheet(store: store) { app in
+                    execPath = app.execPath
+                    if !app.cdhash.isEmpty && !app.isSystem {
+                        matchMode = 0
+                        cdhashHex = app.cdhash
+                    } else if !app.signingId.isEmpty {
+                        matchMode = 1
+                        signingId = app.signingId
+                    } else if !app.cdhash.isEmpty {
+                        matchMode = 0
+                        cdhashHex = app.cdhash
+                    }
+                    if !app.teamId.isEmpty { teamId = app.teamId }
+                    if note.trimmingCharacters(in: .whitespaces).isEmpty {
+                        note = app.name
+                    }
+                }
+            }
+            .alert("保存当前能力位为模板", isPresented: $showSaveTpl) {
+                TextField("模板名称", text: $newTplName)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    store.saveCustomTemplate(name: newTplName, profile: profile)
+                }
+            } message: {
+                Text(String(format: "将保存掩码 0x%x。", profile))
             }
         }
     }

@@ -11,7 +11,10 @@
  *      optional fallback to Procursus sh/bash for .sh scripts.
  *   7. Track spawned service children via kqueue EVFILT_PROC (NOTE_EXIT) and clean shutdown.
  */
+#include "app_scan.h"
+#include "backup_diag.h"
 #include "kctl_client.h"
+#include "mod_pkg.h"
 #include "xnusu/core.h"
 #include "xnusu/paths.h"
 
@@ -54,6 +57,10 @@ typedef struct {
     char overlay_file[PATH_MAX];
     char tweaks_file[PATH_MAX];
     char modules_dir[PATH_MAX];
+    char moddata_dir[PATH_MAX];
+    char staging_dir[PATH_MAX];
+    char profiles_file[PATH_MAX];
+    char health_file[PATH_MAX];
     char log_dir[PATH_MAX];
     char log_file[PATH_MAX];
     char run_dir[PATH_MAX];
@@ -62,6 +69,42 @@ typedef struct {
     bool no_kctl;
     bool mark_done;
 } daemon_cfg_t;
+
+static volatile uint32_t g_pending_restart = 0;
+static char g_health_json[16384];
+static size_t g_health_len = 0;
+static size_t g_health_items = 0;
+
+static void health_reset(void) {
+    g_health_len = (size_t)snprintf(g_health_json, sizeof(g_health_json),
+        "{\"pending_restart\":%u,\"warnings\":[", g_pending_restart ? 1u : 0u);
+    g_health_items = 0;
+}
+
+static void health_add_warning(const char *mod_id, const char *level, const char *msg) {
+    if (!mod_id) mod_id = "";
+    if (!level) level = "warn";
+    if (!msg) msg = "";
+    char em[128], eg[512];
+    xnusu_json_escape(mod_id, em, sizeof(em));
+    xnusu_json_escape(msg, eg, sizeof(eg));
+    if (g_health_len + strlen(em) + strlen(eg) + 64u >= sizeof(g_health_json)) return;
+    int w = snprintf(g_health_json + g_health_len, sizeof(g_health_json) - g_health_len,
+        "%s{\"id\":\"%s\",\"level\":\"%s\",\"message\":\"%s\"}",
+        g_health_items ? "," : "", em, level, eg);
+    if (w > 0) {
+        g_health_len += (size_t)w;
+        g_health_items++;
+    }
+}
+
+static void health_finish_and_save(const daemon_cfg_t *cfg) {
+    if (g_health_len + 4u < sizeof(g_health_json)) {
+        g_health_len += (size_t)snprintf(g_health_json + g_health_len,
+                                         sizeof(g_health_json) - g_health_len, "]}");
+    }
+    (void)xnusu_fs_write_atomic(cfg->health_file, (const uint8_t *)g_health_json, g_health_len, 0600);
+}
 
 static int g_log_fd = -1;
 
@@ -86,10 +129,14 @@ static void init_cfg_paths(daemon_cfg_t *cfg, const char *root) {
     snprintf(cfg->overlay_file, sizeof(cfg->overlay_file), "%s/overlays.bin", root);
     snprintf(cfg->tweaks_file, sizeof(cfg->tweaks_file), "%s/tweaks.bin", root);
     snprintf(cfg->modules_dir, sizeof(cfg->modules_dir), "%s/modules", root);
+    snprintf(cfg->moddata_dir, sizeof(cfg->moddata_dir), "%s/moddata", root);
+    snprintf(cfg->staging_dir, sizeof(cfg->staging_dir), "%s/var/staging", root);
+    snprintf(cfg->profiles_file, sizeof(cfg->profiles_file), "%s/profiles.json", root);
     snprintf(cfg->log_dir, sizeof(cfg->log_dir), "%s/var/log", root);
     snprintf(cfg->log_file, sizeof(cfg->log_file), "%s/var/log/xnusud.log", root);
     snprintf(cfg->run_dir, sizeof(cfg->run_dir), "%s/var/run", root);
     snprintf(cfg->pid_file, sizeof(cfg->pid_file), "%s/var/run/xnusud.pid", root);
+    snprintf(cfg->health_file, sizeof(cfg->health_file), "%s/var/run/mod-health.json", root);
 }
 
 static bool boot_arg_enabled(const char *arg) {
@@ -284,10 +331,18 @@ static void collect_tweak_dir(const char *module_id, const char *tdir, xnusu_twe
         xnusu_tweak_filter_t f;
         int prc = xnusu_tweak_filter_parse_simple((const char *)pbuf, plen, &f);
         free(pbuf);
-        if (prc != XNUSU_ERR_OK) continue;
+        if (prc != XNUSU_ERR_OK) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "plist 解析失败: %s (rc=%d)", de->d_name, prc);
+            health_add_warning(module_id, "error", msg);
+            continue;
+        }
         int arc = xnusu_tweak_add_from_filter(tweaks, module_id, &f);
         if (arc != XNUSU_ERR_OK) {
             dlog("xnusud: skip tweak filter mod=%s file=%s rc=%d", module_id, de->d_name, arc);
+            char msg[192];
+            snprintf(msg, sizeof(msg), "tweak 过滤超限/跳过: %s (rc=%d)", de->d_name, arc);
+            health_add_warning(module_id, "warn", msg);
         }
     }
     closedir(dp);
@@ -301,6 +356,7 @@ static uint32_t scan_modules(
     xnusu_tweak_table_t *tweaks) {
     xnusu_overlay_init(overlays);
     xnusu_tweak_init(tweaks);
+    health_reset();
     uint32_t count = 0;
     DIR *dp = opendir(cfg->modules_dir);
     if (!dp) return 0;
@@ -324,7 +380,12 @@ static uint32_t scan_modules(
 
         if (file_exists(rm_flag)) {
             dlog("xnusud: removing module %s", de->d_name);
+            char ulog[512];
+            ulog[0] = '\0';
+            xnusu_mod_pkg_run_uninstall(cfg->root, de->d_name, ulog, sizeof(ulog));
+            if (ulog[0] != '\0') dlog("xnusud: %s/uninstall: %s", de->d_name, ulog);
             (void)xnusu_fs_remove_tree(mdir);
+            g_pending_restart = 1;
             continue;
         }
 
@@ -334,6 +395,7 @@ static uint32_t scan_modules(
         size_t plen = 0;
         if (xnusu_fs_read_file(prop_path, 16384, &pbuf, &plen) != XNUSU_ERR_OK) {
             dlog("xnusud: skip module %s (missing/unreadable module.prop)", de->d_name);
+            health_add_warning(de->d_name, "error", "缺少或无法读取 module.prop");
             continue;
         }
         xnusu_module_meta_t meta;
@@ -341,6 +403,7 @@ static uint32_t scan_modules(
         free(pbuf);
         if (rc != XNUSU_ERR_OK || strcmp(meta.id, de->d_name) != 0) {
             dlog("xnusud: skip module %s (invalid module.prop or id mismatch)", de->d_name);
+            health_add_warning(de->d_name, "error", "module.prop 格式无效或 id 与目录名不匹配");
             continue;
         }
 
@@ -363,6 +426,34 @@ static uint32_t scan_modules(
         bool has_bc = is_exec_file(check);
         snprintf(check, sizeof(check), "%s/boot-completed.sh", mdir);
         if (has_bc || is_regular_file(check)) meta.flags |= XNUSU_MOD_FLAG_BOOT_COMPLETE;
+        snprintf(check, sizeof(check), "%s/customize", mdir);
+        bool has_cu = is_exec_file(check);
+        snprintf(check, sizeof(check), "%s/customize.sh", mdir);
+        if (has_cu || is_regular_file(check)) meta.flags |= XNUSU_MOD_FLAG_CUSTOMIZE;
+        snprintf(check, sizeof(check), "%s/uninstall", mdir);
+        bool has_un = is_exec_file(check);
+        snprintf(check, sizeof(check), "%s/uninstall.sh", mdir);
+        if (has_un || is_regular_file(check)) meta.flags |= XNUSU_MOD_FLAG_UNINSTALL;
+        snprintf(check, sizeof(check), "%s/action", mdir);
+        bool has_ac = is_exec_file(check);
+        snprintf(check, sizeof(check), "%s/action.sh", mdir);
+        if (has_ac || is_regular_file(check)) meta.flags |= XNUSU_MOD_FLAG_ACTION;
+        snprintf(check, sizeof(check), "%s/webroot/index.html", mdir);
+        if (is_regular_file(check)) meta.flags |= XNUSU_MOD_FLAG_WEBROOT;
+
+        if (!find_fallback_shell()) {
+            const char *sh_hooks[] = { "post-fs-data", "service", "boot-completed", "action" };
+            for (size_t hi = 0; hi < 4u; hi++) {
+                char np[PATH_MAX], sp[PATH_MAX];
+                snprintf(np, sizeof(np), "%s/%s", mdir, sh_hooks[hi]);
+                snprintf(sp, sizeof(sp), "%s/%s.sh", mdir, sh_hooks[hi]);
+                if (!is_exec_file(np) && is_regular_file(sp)) {
+                    char wmsg[160];
+                    snprintf(wmsg, sizeof(wmsg), "存在 %s.sh 但无可用 shell（将跳过执行）", sh_hooks[hi]);
+                    health_add_warning(meta.id, "warn", wmsg);
+                }
+            }
+        }
 
         if (xnusu_module_is_active(&meta, safe_mode) && (meta.flags & XNUSU_MOD_FLAG_OVERLAY)) {
             char odir[PATH_MAX];
@@ -377,6 +468,7 @@ static uint32_t scan_modules(
         out_mods[count++] = meta;
     }
     closedir(dp);
+    health_finish_and_save(cfg);
     return count;
 }
 
@@ -635,16 +727,19 @@ static void apply_module_action(const daemon_cfg_t *cfg, const xnusu_mod_action_
     if (act->action == XNUSU_MOD_ACT_ENABLE) {
         snprintf(flag, sizeof(flag), "%s/disable", mdir);
         (void)unlink(flag);
+        g_pending_restart = 1;
         dlog("xnusud: mgr enabled module %s", act->module_id);
     } else if (act->action == XNUSU_MOD_ACT_DISABLE) {
         snprintf(flag, sizeof(flag), "%s/disable", mdir);
         int fd = open(flag, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
         if (fd >= 0) close(fd);
+        g_pending_restart = 1;
         dlog("xnusud: mgr disabled module %s", act->module_id);
     } else if (act->action == XNUSU_MOD_ACT_REMOVE) {
         snprintf(flag, sizeof(flag), "%s/remove", mdir);
         int fd = open(flag, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
         if (fd >= 0) close(fd);
+        g_pending_restart = 1;
         dlog("xnusud: mgr marked remove for module %s", act->module_id);
     }
     g_reload = 1;
@@ -666,6 +761,56 @@ static void stop_service_children(void) {
 }
 
 #if defined(__APPLE__)
+static bool kernel_matches_preloaded(
+    const daemon_cfg_t *cfg,
+    const xnusu_policy_table_t *allow,
+    const xnusu_overlay_table_t *overlays,
+    const xnusu_tweak_table_t *tweaks,
+    bool safe_mode) {
+    if (cfg->no_kctl || safe_mode) return false;
+    char diag[2048];
+    size_t dlen = sizeof(diag) - 1u;
+    memset(diag, 0, sizeof(diag));
+    if (sysctlbyname("kern.unixnu_xnusu_diag", diag, &dlen, NULL, 0) != 0) {
+        return false;
+    }
+    if (strstr(diag, "pre=1 ") == NULL) {
+        return false;
+    }
+    /* On cold boot the very first exec of SpringBoard can see csvnode_get_blob()==NULL
+     * (sb_exec=1/0 r=2 / injects=0) even when rules were preloaded. Only skip the
+     * one-shot restart if SpringBoard was actually injected on its initial exec. */
+    if (strstr(diag, "sb_exec=1/0 ") != NULL || strstr(diag, "injects=0 ") != NULL) {
+        dlog("xnusud: kernel preloaded but initial SpringBoard exec was not injected; allowing one-shot restart");
+        return false;
+    }
+    xnusu_kctl_t kc;
+    if (xnusu_kctl_open(&kc) != XNUSU_ERR_OK) return false;
+    bool ok = false;
+    uint8_t *abuf = NULL, *obuf = NULL, *tbuf = NULL;
+    size_t alen = 0, olen = 0, tlen = 0;
+    uint8_t *krx = (uint8_t *)malloc(XNUSU_MAX_PAYLOAD);
+    if (!krx) goto done;
+    if (xnusu_encode_allowlist(allow, &abuf, &alen) != XNUSU_ERR_OK) goto done;
+    if (xnusu_encode_overlays(overlays, &obuf, &olen) != XNUSU_ERR_OK) goto done;
+    if (xnusu_encode_tweaks(tweaks, &tbuf, &tlen) != XNUSU_ERR_OK) goto done;
+    size_t klen = 0;
+    if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_ALLOWLIST, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
+        klen != alen || memcmp(krx, abuf, alen) != 0) goto done;
+    if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_OVERLAYS, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
+        klen != olen || memcmp(krx, obuf, olen) != 0) goto done;
+    if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_TWEAK_FILTERS, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
+        klen != tlen || memcmp(krx, tbuf, tlen) != 0) goto done;
+    ok = true;
+done:
+    free(abuf);
+    free(obuf);
+    free(tbuf);
+    free(krx);
+    xnusu_kctl_close(&kc);
+    return ok;
+}
+
 /* Restart SpringBoard at most once per boot if it launched before xnusud pushed
  * matching com.apple.springboard rules and tweak filters to the kernel. */
 static void maybe_restart_springboard_once(
@@ -673,8 +818,13 @@ static void maybe_restart_springboard_once(
     const xnusu_policy_table_t *allow,
     const xnusu_tweak_table_t *tweaks,
     bool safe_mode,
+    bool preloaded_exact,
     const struct timeval *sync_tv) {
     if (cfg->once || safe_mode || !sync_tv) return;
+    if (preloaded_exact) {
+        dlog("xnusud: kernel preloaded exact rules/overlays/tweaks; skipping SpringBoard restart");
+        return;
+    }
     static const char kSbExec[] = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
     static const char kSbBid[] = "com.apple.springboard";
 
@@ -757,9 +907,406 @@ static void maybe_restart_springboard_once(
 #endif
 
 #if defined(__APPLE__)
+static void rpc_reply_complete(
+    xnusu_kctl_t *kc,
+    uint32_t req_id,
+    int32_t err_code,
+    int32_t exit_code,
+    uint32_t dn_tid,
+    const uint8_t *data,
+    size_t data_len) {
+    if (data_len > XNUSU_RPC_INLINE_MAX) data_len = XNUSU_RPC_INLINE_MAX;
+    size_t total = sizeof(xnusu_rpc_resp_hdr_t) + data_len;
+    uint8_t *tx = (uint8_t *)calloc(1, total);
+    if (!tx) return;
+    xnusu_rpc_resp_hdr_t rh;
+    memset(&rh, 0, sizeof(rh));
+    rh.req_id = req_id;
+    rh.state = XNUSU_RPC_ST_DONE;
+    rh.err_code = err_code;
+    rh.exit_code = exit_code;
+    rh.transfer_id = dn_tid;
+    rh.data_len = (uint32_t)data_len;
+    memcpy(tx, &rh, sizeof(rh));
+    if (data_len > 0 && data) memcpy(tx + sizeof(rh), data, data_len);
+    (void)xnusu_kctl_call(kc, XNUSU_CMD_RPC_COMPLETE, tx, total, NULL, NULL, 0, NULL);
+    free(tx);
+}
+
+static void disable_all_modules(const daemon_cfg_t *cfg) {
+    DIR *dp = opendir(cfg->modules_dir);
+    if (!dp) return;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        if (de->d_name[0] == '.' || !xnusu_module_id_valid(de->d_name)) continue;
+        char flag[PATH_MAX];
+        snprintf(flag, sizeof(flag), "%s/%s/disable", cfg->modules_dir, de->d_name);
+        int fd = open(flag, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
+        if (fd >= 0) close(fd);
+    }
+    closedir(dp);
+    g_pending_restart = 1;
+    g_reload = 1;
+}
+
+static uint32_t g_dn_tid_seq = 5000u;
+
+static uint32_t next_dn_tid(void) {
+    uint32_t id = ++g_dn_tid_seq;
+    return id ? id : ++g_dn_tid_seq;
+}
+
+static void handle_one_rpc(
+    xnusu_kctl_t *kc,
+    const daemon_cfg_t *cfg,
+    xnusu_policy_table_t *allow,
+    const xnusu_overlay_table_t *overlays,
+    const xnusu_tweak_table_t *tweaks,
+    uint32_t *last_policy_dirty,
+    const xnusu_rpc_req_hdr_t *req,
+    const uint8_t *req_data,
+    size_t req_len) {
+    char resp_json[4096];
+    resp_json[0] = '\0';
+
+    if (req->op == XNUSU_RPC_MOD_INSTALL) {
+        if (req->transfer_id == 0) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"缺少上传 transfer_id\"}");
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_INVALID, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        uint8_t *zbuf = NULL;
+        size_t zlen = 0;
+        int grc = xnusu_kctl_blob_get(kc, req->transfer_id, 0u, &zbuf, &zlen);
+        if (grc != XNUSU_ERR_OK) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"读取安装包分片失败 (rc=%d)\"}", grc);
+            rpc_reply_complete(kc, req->req_id, grc, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        char mid[XNUSU_MOD_ID_MAX];
+        bool is_upg = false;
+        char msg[256], emsg[512];
+        const bool strict_ios = true;
+        int irc = xnusu_mod_pkg_install_zip(cfg->root, zbuf, zlen, strict_ios, mid, &is_upg, msg, sizeof(msg));
+        free(zbuf);
+        xnusu_json_escape(msg, emsg, sizeof(emsg));
+        if (irc == XNUSU_ERR_OK) {
+            g_pending_restart = 1;
+            g_reload = 1;
+            dlog("xnusud: rpc installed module %s (upgrade=%d): %s", mid, is_upg ? 1 : 0, msg);
+            snprintf(resp_json, sizeof(resp_json),
+                     "{\"ok\":true,\"id\":\"%s\",\"upgrade\":%s,\"message\":\"%s\"}",
+                     mid, is_upg ? "true" : "false", emsg);
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        } else {
+            dlog("xnusud: rpc install failed rc=%d: %s", irc, msg);
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"%s\"}", emsg);
+            rpc_reply_complete(kc, req->req_id, irc, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        }
+        return;
+    }
+    if (req->op == XNUSU_RPC_RESPRING) {
+        int pid = -1;
+        int rrc = xnusu_mod_pkg_respring(&pid);
+        if (rrc == XNUSU_ERR_OK) {
+            g_pending_restart = 0;
+            dlog("xnusud: rpc respring sent SIGTERM to SpringBoard pid=%d", pid);
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":true,\"pid\":%d}", pid);
+        } else {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"未找到 SpringBoard 或发信号失败 (rc=%d)\"}", rrc);
+        }
+        rpc_reply_complete(kc, req->req_id, rrc, rrc == 0 ? 0 : 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        return;
+    }
+    if (req->op == XNUSU_RPC_REBOOT) {
+        dlog("xnusud: rpc reboot requested by manager");
+        snprintf(resp_json, sizeof(resp_json), "{\"ok\":true,\"message\":\"正在重启设备\"}");
+        rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        usleep(500000);
+        (void)xnusu_mod_pkg_reboot();
+        return;
+    }
+    if (req->op == XNUSU_RPC_LIST_APPS) {
+        uint8_t *jbuf = NULL;
+        size_t jlen = 0;
+        int arc = xnusu_scan_apps_json(&jbuf, &jlen);
+        if (arc != XNUSU_ERR_OK || !jbuf) {
+            dlog("xnusud: rpc list_apps failed rc=%d", arc);
+            snprintf(resp_json, sizeof(resp_json), "[]");
+            rpc_reply_complete(kc, req->req_id, arc ? arc : XNUSU_ERR_INTERNAL, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        dlog("xnusud: rpc list_apps ok bytes=%zu", jlen);
+        if (jlen <= XNUSU_RPC_INLINE_MAX - 1u) {
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, jbuf, jlen);
+        } else {
+            uint32_t dtid = next_dn_tid();
+            int prc = xnusu_kctl_blob_put(kc, dtid, 1u, jbuf, jlen);
+            if (prc == XNUSU_ERR_OK) {
+                snprintf(resp_json, sizeof(resp_json), "{\"blob\":true,\"size\":%zu}", jlen);
+                rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, dtid, (const uint8_t *)resp_json, strlen(resp_json));
+            } else {
+                snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"应用列表上传失败 (rc=%d)\"}", prc);
+                rpc_reply_complete(kc, req->req_id, prc, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            }
+        }
+        free(jbuf);
+        return;
+    }
+    if (req->op == XNUSU_RPC_GET_MOD_HEALTH) {
+        rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0,
+                           (const uint8_t *)g_health_json, g_health_len);
+        return;
+    }
+    if (req->op == XNUSU_RPC_DISABLE_ALL_MODS) {
+        disable_all_modules(cfg);
+        dlog("xnusud: rpc disabled all modules");
+        snprintf(resp_json, sizeof(resp_json), "{\"ok\":true,\"message\":\"已禁用全部模块，重启 SpringBoard 或设备生效\"}");
+        rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        return;
+    }
+    if (req->op == XNUSU_RPC_GET_PROFILES) {
+        uint8_t *pbuf = NULL;
+        size_t plen = 0;
+        if (xnusu_fs_read_file(cfg->profiles_file, 40u * 1024u, &pbuf, &plen) == XNUSU_ERR_OK && pbuf && plen > 0) {
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, pbuf, plen);
+            free(pbuf);
+        } else {
+            free(pbuf);
+            const char *empty = "[]";
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, (const uint8_t *)empty, 2u);
+        }
+        return;
+    }
+    if (req->op == XNUSU_RPC_SET_PROFILES) {
+        if (!req_data || req_len == 0 || req_len > 40u * 1024u || req_data[0] != '[' || req_data[req_len - 1u] != ']') {
+            /* Trim trailing whitespace check for safety. */
+            size_t s = 0, e = req_len;
+            while (req_data && s < e && (req_data[s] == ' ' || req_data[s] == '\n' || req_data[s] == '\r' || req_data[s] == '\t')) s++;
+            while (req_data && e > s && (req_data[e - 1u] == ' ' || req_data[e - 1u] == '\n' || req_data[e - 1u] == '\r' || req_data[e - 1u] == '\t')) e--;
+            if (!req_data || req_len == 0 || req_len > 40u * 1024u || s >= e || req_data[s] != '[' || req_data[e - 1u] != ']') {
+                snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"模板数据必须是 <=40 KiB 的 JSON 数组\"}");
+                rpc_reply_complete(kc, req->req_id, XNUSU_ERR_INVALID, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+                return;
+            }
+        }
+        int wrc = xnusu_fs_write_atomic(cfg->profiles_file, req_data, req_len, 0600);
+        if (wrc == XNUSU_ERR_OK) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":true}");
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        } else {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"写入模板失败 (rc=%d)\"}", wrc);
+            rpc_reply_complete(kc, req->req_id, wrc, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        }
+        return;
+    }
+    if (req->op == XNUSU_RPC_MOD_ACTION) {
+        if (!xnusu_module_id_valid(req->meta)) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"exit_code\":1,\"output\":\"非法模块 ID\"}");
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_INVALID, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        char mdir[PATH_MAX], data_dir[PATH_MAX];
+        snprintf(mdir, sizeof(mdir), "%s/%s", cfg->modules_dir, req->meta);
+        snprintf(data_dir, sizeof(data_dir), "%s/%s", cfg->moddata_dir, req->meta);
+        struct stat st;
+        if (lstat(mdir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"exit_code\":1,\"output\":\"模块不存在\"}");
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_NOT_FOUND, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        (void)xnusu_fs_mkdir_p(data_dir, 0700);
+        char env_mdir[PATH_MAX + 32], env_mid[XNUSU_MOD_ID_MAX + 32], env_mdata[PATH_MAX + 32], env_build[48];
+        snprintf(env_mdir, sizeof(env_mdir), "XNUSU_MOD_DIR=%s", mdir);
+        snprintf(env_mid, sizeof(env_mid), "XNUSU_MOD_ID=%s", req->meta);
+        snprintf(env_mdata, sizeof(env_mdata), "XNUSU_MOD_DATA_DIR=%s", data_dir);
+        snprintf(env_build, sizeof(env_build), "XNUSU_OS_BUILD=24C101");
+        const char *extra_env[] = { env_mdir, env_mid, env_mdata, env_build, NULL };
+
+        char arg_buf[1024];
+        const char *args[8];
+        int argc = 0;
+        if (req_data && req_len > 0) {
+            size_t take = req_len < sizeof(arg_buf) - 1u ? req_len : sizeof(arg_buf) - 1u;
+            memcpy(arg_buf, req_data, take);
+            arg_buf[take] = '\0';
+            char *p = arg_buf;
+            while (argc < 8 && *p != '\0') {
+                char *nl = strchr(p, '\n');
+                if (nl) *nl = '\0';
+                if (*p != '\0') args[argc++] = p;
+                if (!nl) break;
+                p = nl + 1;
+            }
+        }
+        char out_raw[1800];
+        char out_esc[3800];
+        int exit_code = -1;
+        int hrc = xnusu_mod_pkg_run_hook_capture(
+            mdir, "action", req->meta, extra_env, argc > 0 ? args : NULL, argc, 15,
+            out_raw, sizeof(out_raw), &exit_code);
+        xnusu_json_escape(out_raw, out_esc, sizeof(out_esc));
+        bool ok = (hrc == XNUSU_ERR_OK && exit_code == 0);
+        dlog("xnusud: rpc action mod=%s rc=%d exit=%d", req->meta, hrc, exit_code);
+        snprintf(resp_json, sizeof(resp_json),
+                 "{\"ok\":%s,\"exit_code\":%d,\"output\":\"%s\"}",
+                 ok ? "true" : "false", exit_code, out_esc);
+        rpc_reply_complete(kc, req->req_id, hrc == XNUSU_ERR_OK ? XNUSU_ERR_OK : hrc, exit_code, 0,
+                           (const uint8_t *)resp_json, strlen(resp_json));
+        return;
+    }
+    if (req->op == XNUSU_RPC_MOD_CFG_GET) {
+        if (!xnusu_module_id_valid(req->meta)) {
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_INVALID, 1, 0, (const uint8_t *)"{}", 2u);
+            return;
+        }
+        char cpath[PATH_MAX];
+        snprintf(cpath, sizeof(cpath), "%s/%s/config.json", cfg->moddata_dir, req->meta);
+        uint8_t *cbuf = NULL;
+        size_t clen = 0;
+        if (xnusu_fs_read_file(cpath, 40u * 1024u, &cbuf, &clen) == XNUSU_ERR_OK && cbuf && clen > 0) {
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, cbuf, clen);
+            free(cbuf);
+        } else {
+            free(cbuf);
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, (const uint8_t *)"{}", 2u);
+        }
+        return;
+    }
+    if (req->op == XNUSU_RPC_MOD_CFG_SET) {
+        if (!xnusu_module_id_valid(req->meta) || !req_data || req_len == 0 || req_len > 40u * 1024u) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"非法模块 ID 或配置超出 40 KiB\"}");
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_INVALID, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        size_t s = 0, e = req_len;
+        while (s < e && (req_data[s] == ' ' || req_data[s] == '\n' || req_data[s] == '\r' || req_data[s] == '\t')) s++;
+        while (e > s && (req_data[e - 1u] == ' ' || req_data[e - 1u] == '\n' || req_data[e - 1u] == '\r' || req_data[e - 1u] == '\t')) e--;
+        if (s >= e || req_data[s] != '{' || req_data[e - 1u] != '}') {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"配置必须是 JSON 对象\"}");
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_INVALID, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        char ddir[PATH_MAX], cpath[PATH_MAX];
+        snprintf(ddir, sizeof(ddir), "%s/%s", cfg->moddata_dir, req->meta);
+        snprintf(cpath, sizeof(cpath), "%s/config.json", ddir);
+        (void)xnusu_fs_mkdir_p(ddir, 0700);
+        int wrc = xnusu_fs_write_atomic(cpath, req_data, req_len, 0600);
+        if (wrc == XNUSU_ERR_OK) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":true}");
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        } else {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"保存配置失败 (rc=%d)\"}", wrc);
+            rpc_reply_complete(kc, req->req_id, wrc, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        }
+        return;
+    }
+    if (req->op == XNUSU_RPC_EXPORT_BACKUP) {
+        uint8_t *bbuf = NULL;
+        size_t blen = 0;
+        int brc = xnusu_export_backup_json(cfg->root, allow, &bbuf, &blen);
+        if (brc != XNUSU_ERR_OK || !bbuf) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"导出备份失败 (rc=%d)\"}", brc);
+            rpc_reply_complete(kc, req->req_id, brc ? brc : XNUSU_ERR_INTERNAL, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        if (blen <= XNUSU_RPC_INLINE_MAX - 1u) {
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, bbuf, blen);
+        } else {
+            uint32_t dtid = next_dn_tid();
+            int prc = xnusu_kctl_blob_put(kc, dtid, 1u, bbuf, blen);
+            if (prc == XNUSU_ERR_OK) {
+                snprintf(resp_json, sizeof(resp_json), "{\"blob\":true,\"size\":%zu}", blen);
+                rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, dtid, (const uint8_t *)resp_json, strlen(resp_json));
+            } else {
+                snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"备份分片传输失败 (rc=%d)\"}", prc);
+                rpc_reply_complete(kc, req->req_id, prc, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            }
+        }
+        free(bbuf);
+        return;
+    }
+    if (req->op == XNUSU_RPC_IMPORT_BACKUP) {
+        uint8_t *blob = NULL;
+        size_t blob_len = 0;
+        const uint8_t *src = req_data;
+        size_t slen = req_len;
+        if (req->transfer_id != 0) {
+            if (xnusu_kctl_blob_get(kc, req->transfer_id, 0u, &blob, &blob_len) == XNUSU_ERR_OK) {
+                src = blob;
+                slen = blob_len;
+            } else {
+                snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"读取备份上传分片失败\"}");
+                rpc_reply_complete(kc, req->req_id, XNUSU_ERR_IO, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+                return;
+            }
+        }
+        bool allow_changed = false;
+        char msg[256], emsg[512];
+        int irc = xnusu_import_backup_json(cfg->root, src, slen, allow, &allow_changed, msg, sizeof(msg));
+        free(blob);
+        if (irc == XNUSU_ERR_OK) {
+            if (allow_changed) {
+                uint8_t *abuf = NULL;
+                size_t alen = 0;
+                if (xnusu_encode_allowlist(allow, &abuf, &alen) == XNUSU_ERR_OK && alen <= XNUSU_MAX_PAYLOAD) {
+                    (void)xnusu_fs_write_atomic(cfg->allow_file, abuf, alen, 0600);
+                    (void)xnusu_kctl_call(kc, XNUSU_CMD_SET_ALLOWLIST, abuf, alen, NULL, NULL, 0, NULL);
+                    xnusu_sync_state_resp_t ss2;
+                    size_t sl2 = 0;
+                    if (last_policy_dirty &&
+                        xnusu_kctl_call(kc, XNUSU_CMD_GET_SYNC_STATE, NULL, 0, NULL, (uint8_t *)&ss2, sizeof(ss2), &sl2) == XNUSU_ERR_OK &&
+                        sl2 == sizeof(ss2)) {
+                        *last_policy_dirty = ss2.policy_dirty_seq;
+                    }
+                }
+                free(abuf);
+            }
+            g_pending_restart = 1;
+            g_reload = 1;
+            xnusu_json_escape(msg, emsg, sizeof(emsg));
+            dlog("xnusud: rpc restored backup: %s", msg);
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":true,\"message\":\"%s\"}", emsg);
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        } else {
+            xnusu_json_escape(msg, emsg, sizeof(emsg));
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"%s\"}", emsg);
+            rpc_reply_complete(kc, req->req_id, irc, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        }
+        return;
+    }
+    if (req->op == XNUSU_RPC_EXPORT_BUGREPORT) {
+        uint8_t *zbuf = NULL;
+        size_t zlen = 0;
+        int zrc = xnusu_build_bugreport_zip(cfg->root, allow, overlays, tweaks,
+                                            g_health_json, g_health_len, &zbuf, &zlen);
+        if (zrc != XNUSU_ERR_OK || !zbuf || zlen == 0) {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"生成诊断包失败 (rc=%d)\"}", zrc);
+            rpc_reply_complete(kc, req->req_id, zrc ? zrc : XNUSU_ERR_INTERNAL, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+            return;
+        }
+        uint32_t dtid = next_dn_tid();
+        int prc = xnusu_kctl_blob_put(kc, dtid, 1u, zbuf, zlen);
+        if (prc == XNUSU_ERR_OK) {
+            dlog("xnusud: rpc exported bugreport.zip (%zu bytes, tid=%u)", zlen, dtid);
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":true,\"size\":%zu}", zlen);
+            rpc_reply_complete(kc, req->req_id, XNUSU_ERR_OK, 0, dtid, (const uint8_t *)resp_json, strlen(resp_json));
+        } else {
+            snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"诊断包上传内核槽失败 (rc=%d)\"}", prc);
+            rpc_reply_complete(kc, req->req_id, prc, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+        }
+        free(zbuf);
+        return;
+    }
+    snprintf(resp_json, sizeof(resp_json), "{\"ok\":false,\"message\":\"不支持的 RPC 操作 (%u)\"}", req->op);
+    rpc_reply_complete(kc, req->req_id, XNUSU_ERR_NOT_FOUND, 1, 0, (const uint8_t *)resp_json, strlen(resp_json));
+}
+
 static void poll_kernel_changes(
     const daemon_cfg_t *cfg,
     xnusu_policy_table_t *allow,
+    const xnusu_overlay_table_t *overlays,
+    const xnusu_tweak_table_t *tweaks,
     xnusu_recovery_state_t *rstate,
     uint32_t *last_policy_dirty,
     uint32_t *last_safe_dirty,
@@ -821,6 +1368,29 @@ static void poll_kernel_changes(
             }
             apply_module_action(cfg, &act);
         }
+
+        for (uint32_t i = 0; i < ss.pending_rpcs && i < XNUSU_RPC_QUEUE_CAP; i++) {
+            size_t rx_cap = sizeof(xnusu_rpc_req_hdr_t) + XNUSU_RPC_INLINE_MAX;
+            uint8_t *rx = (uint8_t *)malloc(rx_cap);
+            if (!rx) break;
+            size_t rlen = 0;
+            int prc = xnusu_kctl_call(&kc, XNUSU_CMD_RPC_POP, NULL, 0, NULL, rx, rx_cap, &rlen);
+            if (prc == XNUSU_ERR_OK && rlen >= sizeof(xnusu_rpc_req_hdr_t)) {
+                xnusu_rpc_req_hdr_t rreq;
+                memcpy(&rreq, rx, sizeof(rreq));
+                rreq.meta[sizeof(rreq.meta) - 1u] = '\0';
+                size_t dlen = 0;
+                const uint8_t *dptr = NULL;
+                if (rreq.data_len > 0 && rlen >= sizeof(rreq) + (size_t)rreq.data_len) {
+                    dptr = rx + sizeof(rreq);
+                    dlen = rreq.data_len;
+                }
+                if (rreq.req_id != 0) {
+                    handle_one_rpc(&kc, cfg, allow, overlays, tweaks, last_policy_dirty, &rreq, dptr, dlen);
+                }
+            }
+            free(rx);
+        }
     }
     xnusu_kctl_close(&kc);
 
@@ -865,6 +1435,8 @@ int main(int argc, char **argv) {
      * (e.g. SpringBoard) can load XnuSULoader.dylib and tweaks; sensitive .bin/var/ stay 0600/0700. */
     (void)xnusu_fs_mkdir_p(cfg.root, 0711);
     (void)xnusu_fs_mkdir_p(cfg.modules_dir, 0755);
+    (void)xnusu_fs_mkdir_p(cfg.moddata_dir, 0700);
+    (void)xnusu_fs_mkdir_p(cfg.staging_dir, 0700);
     (void)xnusu_fs_mkdir_p(cfg.log_dir, 0700);
     (void)xnusu_fs_mkdir_p(cfg.run_dir, 0700);
 
@@ -909,6 +1481,10 @@ int main(int argc, char **argv) {
          safe_mode ? 1 : 0, rstate.safe_mode_reason, rstate.boot_attempts,
          allow.rule_count, mod_count, overlays.rule_count, tweaks.rule_count);
 
+    bool preloaded_exact = false;
+#if defined(__APPLE__)
+    preloaded_exact = kernel_matches_preloaded(&cfg, &allow, &overlays, &tweaks, safe_mode);
+#endif
     sync_kernel(&cfg, &allow, &overlays, &tweaks, &rstate, false);
 #if defined(__APPLE__)
     struct timeval sync_tv = { 0, 0 };
@@ -925,7 +1501,7 @@ int main(int argc, char **argv) {
         sync_kernel(&cfg, &allow, &overlays, &tweaks, &rstate, true);
     }
 #if defined(__APPLE__)
-    maybe_restart_springboard_once(&cfg, &allow, &tweaks, safe_mode, &sync_tv);
+    maybe_restart_springboard_once(&cfg, &allow, &tweaks, safe_mode, preloaded_exact, &sync_tv);
 #endif
 
     uint32_t last_policy_dirty = 0;
@@ -970,7 +1546,7 @@ int main(int argc, char **argv) {
 #if defined(__APPLE__)
         if (++poll_ticks >= 2u) {
             poll_ticks = 0;
-            poll_kernel_changes(&cfg, &allow, &rstate, &last_policy_dirty, &last_safe_dirty, &last_log_size);
+            poll_kernel_changes(&cfg, &allow, &overlays, &tweaks, &rstate, &last_policy_dirty, &last_safe_dirty, &last_log_size);
         }
         if (kq >= 0) {
             struct kevent ev;

@@ -5,6 +5,9 @@ struct StatusView: View {
     @ObservedObject var store: XnuSUStore
     @State private var showSafeConfirm = false
     @State private var pendingSafeEnable = false
+    @State private var showRespringConfirm = false
+    @State private var showRebootConfirm = false
+    @State private var showDisableAllConfirm = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 14),
@@ -27,7 +30,11 @@ struct StatusView: View {
                     }
 
                     springBoardCard
+                    if store.status.safeModeActive && (store.status.safeModeReason == 3 || store.status.safeModeReason == 4) {
+                        safeRecoveryGuideCard
+                    }
                     safeModeCard
+                    powerActionsCard
                 } else {
                     offlineDiagCard
                 }
@@ -45,6 +52,24 @@ struct StatusView: View {
             Text(pendingSafeEnable
                  ? "开启后内核将立即停止新进程的 Tweak 注入与模块视图。"
                  : "关闭后内核将恢复允许白名单匹配的模块视图与 Tweak 注入。")
+        }
+        .alert("重启 SpringBoard？", isPresented: $showRespringConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("立即重启", role: .destructive) { store.requestRespring() }
+        } message: {
+            Text("将重新加载桌面与 SpringBoard 插件。")
+        }
+        .alert("重启设备？", isPresented: $showRebootConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("确认重启", role: .destructive) { store.requestReboot() }
+        } message: {
+            Text("平板将立即执行整机重启。")
+        }
+        .alert("禁用全部模块并重启 SpringBoard？", isPresented: $showDisableAllConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("全部禁用并重启", role: .destructive) { store.disableAllModsAndRespring() }
+        } message: {
+            Text("将在所有模块目录写入 disable 标记，然后重载 SpringBoard 以排查问题模块。")
         }
     }
 
@@ -133,6 +158,48 @@ struct StatusView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var powerActionsCard: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("生效与电源控制", systemImage: "arrow.clockwise.circle")
+                    .font(.headline)
+                Text(store.pendingRestart ? "检测到待生效的模块更改，建议重启 SpringBoard。" : "更改模块或插件后可在此快速重载。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("重启 SpringBoard") { showRespringConfirm = true }
+                .buttonStyle(.borderedProminent)
+            Button("重启设备", role: .destructive) { showRebootConfirm = true }
+                .buttonStyle(.bordered)
+        }
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var safeRecoveryGuideCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("安全模式自动恢复指引", systemImage: "lifepreserver.fill")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            Text(store.status.safeModeReason == 3
+                 ? "检测到连续启动未完成（boot-loop 自动保护）。建议先禁用全部模块，重启 SpringBoard 后再逐个排查启用。"
+                 : "检测到配置文件校验异常。请先禁用全部模块或导出诊断包检查 allowlist/state 文件。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("全部禁用并重启 SpringBoard", role: .destructive) {
+                    showDisableAllConfirm = true
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var safeModeCard: some View {

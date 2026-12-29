@@ -395,6 +395,90 @@ static void test_config_roundtrip_and_tamper(void) {
     assert((bmask & xnusu_overlay_bloom_bit("/private/var/tmp/xnusu-hello.txt")) != 0);
 }
 
+typedef struct {
+    size_t files;
+    size_t matched;
+} zip_test_ctx_t;
+
+static int zip_test_cb(const xnusu_zip_entry_info_t *info, const uint8_t *data, size_t len, void *ctx) {
+    zip_test_ctx_t *zt = (zip_test_ctx_t *)ctx;
+    zt->files++;
+    if (strcmp(info->name, "module.prop") == 0 && len > 0 &&
+        strstr((const char *)data, "id=zip-test") != NULL) {
+        zt->matched++;
+    }
+    return XNUSU_ERR_OK;
+}
+
+static void test_zip_and_update_json(void) {
+    assert(xnusu_zip_path_safe("module.prop"));
+    assert(xnusu_zip_path_safe("tweaks/Foo.dylib"));
+    assert(!xnusu_zip_path_safe("/etc/passwd"));
+    assert(!xnusu_zip_path_safe("../escape"));
+    assert(!xnusu_zip_path_safe("a/../b"));
+    assert(!xnusu_zip_path_safe("a//b"));
+    assert(!xnusu_zip_path_safe("a\\b"));
+    assert(!xnusu_zip_path_safe("./foo"));
+
+    const char *prop = "id=zip-test\nname=ZipTest\nversion=1.0.0\nversionCode=2\nupdateJson=https://example.com/u.json\n";
+    xnusu_module_meta_t meta;
+    assert(xnusu_module_parse_prop(prop, strlen(prop), &meta) == XNUSU_ERR_OK);
+    assert(strcmp(meta.update_json, "https://example.com/u.json") == 0);
+    const char *bad_prop = "id=zip-test\nupdateJson=http://insecure.example/u.json\n";
+    assert(xnusu_module_parse_prop(bad_prop, strlen(bad_prop), &meta) == XNUSU_ERR_INVALID);
+
+    const char *big = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    xnusu_zip_build_item_t items[2] = {
+        { "module.prop", 0644u, (const uint8_t *)prop, strlen(prop) },
+        { "overlay/data.txt", 0644u, (const uint8_t *)big, strlen(big) },
+    };
+    uint8_t *zbuf = NULL;
+    size_t zlen = 0;
+    assert(xnusu_zip_build(items, 2u, &zbuf, &zlen) == XNUSU_ERR_OK);
+    zip_test_ctx_t zt = { 0, 0 };
+    assert(xnusu_zip_extract_cb(zbuf, zlen, 64u, 4096u, 8192u, zip_test_cb, &zt) == XNUSU_ERR_OK);
+    assert(zt.files == 2u && zt.matched == 1u);
+
+    /* Reject CRC corruption. */
+    uint8_t *badz = (uint8_t *)malloc(zlen);
+    assert(badz != NULL);
+    memcpy(badz, zbuf, zlen);
+    badz[30 + strlen("module.prop") + 2] ^= 0xffu;
+    assert(xnusu_zip_extract_cb(badz, zlen, 64u, 4096u, 8192u, zip_test_cb, &zt) != XNUSU_ERR_OK);
+    free(badz);
+
+    /* Reject bomb cap. */
+    assert(xnusu_zip_extract_cb(zbuf, zlen, 64u, 10u, 8192u, zip_test_cb, &zt) == XNUSU_ERR_FULL);
+    free(zbuf);
+
+    /* Reject traversal entry crafted via build check. */
+    xnusu_zip_build_item_t bad_items[1] = {
+        { "../evil", 0644u, (const uint8_t *)"x", 1u },
+    };
+    assert(xnusu_zip_build(bad_items, 1u, &zbuf, &zlen) == XNUSU_ERR_INVALID);
+}
+
+static void test_macho_info_validation(void) {
+    uint8_t buf[64];
+    memset(buf, 0, sizeof(buf));
+    /* Minimal invalid bytes rejected. */
+    xnusu_macho_info_t info;
+    assert(xnusu_macho_inspect(buf, sizeof(buf), &info) != XNUSU_ERR_OK);
+    /* Minimal unsigned arm64e MH_EXECUTE rejected by strict tweak validator. */
+    uint32_t magic = 0xfeedfacfu;
+    uint32_t cputype = 0x0100000cu;
+    uint32_t cpusub = 0x80000002u;
+    uint32_t filetype = 6u; /* MH_DYLIB */
+    memcpy(buf + 0, &magic, 4);
+    memcpy(buf + 4, &cputype, 4);
+    memcpy(buf + 8, &cpusub, 4);
+    memcpy(buf + 12, &filetype, 4);
+    assert(xnusu_macho_inspect(buf, sizeof(buf), &info) == XNUSU_ERR_OK);
+    assert(info.has_arm64e && !info.is_signed);
+    char err[128];
+    assert(xnusu_macho_validate_tweak(buf, sizeof(buf), true, err, sizeof(err)) != XNUSU_ERR_OK);
+}
+
 int main(void) {
     test_sha256_and_protocol();
     test_path_validation();
@@ -402,6 +486,8 @@ int main(void) {
     test_overlay();
     test_module_and_recovery();
     test_config_roundtrip_and_tamper();
+    test_zip_and_update_json();
+    test_macho_info_validation();
     puts("XNUSU CORE UNIT TESTS: PASS");
     return 0;
 }

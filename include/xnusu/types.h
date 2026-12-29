@@ -143,7 +143,20 @@ enum {
     XNUSU_MOD_FLAG_POST_FS_DATA  = (1u << 5),
     XNUSU_MOD_FLAG_SERVICE       = (1u << 6),
     XNUSU_MOD_FLAG_BOOT_COMPLETE = (1u << 7),
+    XNUSU_MOD_FLAG_CUSTOMIZE     = (1u << 8),
+    XNUSU_MOD_FLAG_UNINSTALL     = (1u << 9),
+    XNUSU_MOD_FLAG_ACTION        = (1u << 10),
+    XNUSU_MOD_FLAG_WEBROOT       = (1u << 11),
 };
+
+#define XNUSU_MAX_ZIP_BYTES        (16u * 1024u * 1024u)
+#define XNUSU_MAX_ZIP_ENTRIES      512u
+#define XNUSU_MAX_ZIP_SINGLE_FILE  (32u * 1024u * 1024u)
+#define XNUSU_MAX_ZIP_UNCOMPRESSED (64u * 1024u * 1024u)
+#define XNUSU_BLOB_CHUNK_MAX       (48u * 1024u)
+#define XNUSU_RPC_META_MAX         128u
+#define XNUSU_RPC_INLINE_MAX       (48u * 1024u)
+#define XNUSU_RPC_QUEUE_CAP        8u
 
 typedef struct {
     char     id[XNUSU_MOD_ID_MAX];
@@ -152,6 +165,7 @@ typedef struct {
     uint32_t version_code;
     char     author[XNUSU_MOD_AUTHOR_MAX];
     char     description[XNUSU_MOD_DESC_MAX];
+    char     update_json[XNUSU_PATH_MAX];
     uint32_t flags; /* XNUSU_MOD_FLAG_* */
 } xnusu_module_meta_t;
 

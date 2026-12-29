@@ -1,16 +1,45 @@
 // SPDX-License-Identifier: MIT
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+private struct ShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
 
 struct LogsView: View {
     @ObservedObject var store: XnuSUStore
     @State private var copiedNote = false
+    @State private var searchText = ""
+    @State private var shareItem: ShareItem?
+    @State private var showImportBackup = false
+    @State private var toolBusy = false
 
     private let trackedArgs = ["xnusu", "xnusu-safe", "jb", "appsync", "fingerprint"]
+
+    private func filterLines(_ text: String) -> String {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return text }
+        let matched = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { $0.localizedCaseInsensitiveContains(q) }
+        return matched.joined(separator: "\n")
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if store.status.connected {
+                    toolsCard
+                }
                 bootArgsCard
                 diagCard
                 kernelLogCard
@@ -18,6 +47,73 @@ struct LogsView: View {
             }
             .padding(20)
         }
+        .searchable(text: $searchText, prompt: "过滤日志与诊断关键词")
+        .sheet(item: $shareItem) { item in
+            ShareSheet(items: [item.url])
+        }
+        .fileImporter(
+            isPresented: $showImportBackup,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let u = urls.first { store.importBackupJson(from: u) }
+            case .failure(let err):
+                store.bannerIsError = true
+                store.bannerMessage = "选择备份文件失败：\(err.localizedDescription)"
+            }
+        }
+    }
+
+    private var toolsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("配置备份与诊断包导出", systemImage: "square.and.arrow.up.on.square")
+                    .font(.headline)
+                if toolBusy { ProgressView().controlSize(.small) }
+            }
+            HStack(spacing: 12) {
+                Button {
+                    toolBusy = true
+                    Task {
+                        let res = await store.exportBackupJson()
+                        toolBusy = false
+                        if let u = res.url { shareItem = ShareItem(url: u) }
+                        else { store.bannerIsError = true; store.bannerMessage = "导出备份失败：\(res.error ?? "未知")" }
+                    }
+                } label: {
+                    Label("备份配置 JSON", systemImage: "arrow.down.doc")
+                }
+                .buttonStyle(.bordered)
+                .disabled(toolBusy)
+
+                Button {
+                    showImportBackup = true
+                } label: {
+                    Label("恢复配置 JSON", systemImage: "arrow.up.doc")
+                }
+                .buttonStyle(.bordered)
+                .disabled(toolBusy)
+
+                Button {
+                    toolBusy = true
+                    Task {
+                        let res = await store.exportBugreportZip()
+                        toolBusy = false
+                        if let u = res.url { shareItem = ShareItem(url: u) }
+                        else { store.bannerIsError = true; store.bannerMessage = "导出诊断包失败：\(res.error ?? "未知")" }
+                    }
+                } label: {
+                    Label("导出诊断包 ZIP", systemImage: "doc.zipper")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(toolBusy)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var bootArgsCard: some View {
@@ -84,7 +180,8 @@ struct LogsView: View {
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
                 }
-                let events = store.diagEvents()
+                let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let events = store.diagEvents().filter { q.isEmpty || $0.localizedCaseInsensitiveContains(q) }
                 if !events.isEmpty {
                     Divider()
                     Text("最近事件（\(events.count)）").font(.caption.bold()).foregroundStyle(.secondary)
@@ -123,7 +220,8 @@ struct LogsView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                Text(store.kernelLogText)
+                let shown = filterLines(store.kernelLogText)
+                Text(shown.isEmpty ? "没有匹配的日志行。" : shown)
                     .font(.caption2.monospaced())
                     .textSelection(.enabled)
             }

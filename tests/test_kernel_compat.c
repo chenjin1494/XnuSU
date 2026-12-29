@@ -54,6 +54,12 @@ int main(int argc, char **argv) {
     assert(XNUSU_CMD_QUEUE_MOD_ACTION == 16);
     assert(XNUSU_CMD_POP_MOD_ACTION == 17);
     assert(XNUSU_CMD_GET_SYNC_STATE == 18);
+    assert(XNUSU_CMD_RPC_SUBMIT == 19);
+    assert(XNUSU_CMD_RPC_POP == 20);
+    assert(XNUSU_CMD_RPC_COMPLETE == 21);
+    assert(XNUSU_CMD_RPC_FETCH == 22);
+    assert(XNUSU_CMD_BLOB_PUT_CHUNK == 23);
+    assert(XNUSU_CMD_BLOB_GET_CHUNK == 24);
 
     /* Ensure kernel inc enforces the hardened invariants we audited. */
     assert(file_contains(inc_path, "xnusu_k_manager_allow_hidden_path(buf)"));
@@ -62,6 +68,9 @@ int main(int argc, char **argv) {
     assert(file_contains(inc_path, "XNUSU_K_CMD_GET_SYNC_STATE"));
     assert(file_contains(inc_path, "XNUSU_K_CMD_QUEUE_MOD_ACTION"));
     assert(file_contains(inc_path, "XNUSU_K_CMD_GET_LOG"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_RPC_SUBMIT"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_BLOB_PUT_CHUNK"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_BLOB_GET_CHUNK"));
     assert(file_contains(inc_path, "still_mgr"));
     assert(file_contains(inc_path, "g_xnusu_events[XNUSU_K_EVENT_RING_CAP]"));
     assert(!file_contains(inc_path, "if (!r->require_all && r->has_classes)"));
@@ -75,6 +84,11 @@ int main(int argc, char **argv) {
     /* Struct sizes fit comfortably within XNUSU_MAX_PAYLOAD (64 KiB). */
     assert(sizeof(xnusu_mod_action_req_t) == 68u);
     assert(sizeof(xnusu_sync_state_resp_t) == 24u);
+    assert(sizeof(xnusu_rpc_req_hdr_t) == 144u);
+    assert(sizeof(xnusu_rpc_resp_hdr_t) == 24u);
+    assert(sizeof(xnusu_blob_put_hdr_t) == 56u);
+    assert(sizeof(xnusu_blob_get_req_t) == 16u);
+    assert(sizeof(xnusu_blob_get_resp_hdr_t) == 16u);
 
     puts("XNUSU KERNEL COMPAT CONTRACT TESTS: PASS");
     return 0;

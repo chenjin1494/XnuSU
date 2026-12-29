@@ -127,6 +127,62 @@ int xnusu_decode_tweaks(const uint8_t *buf, size_t len, xnusu_tweak_table_t *out
 int xnusu_encode_recovery_state(const xnusu_recovery_state_t *st, uint8_t **out_buf, size_t *out_len);
 int xnusu_decode_recovery_state(const uint8_t *buf, size_t len, xnusu_recovery_state_t *out_st);
 
+/* --- zip.c --- */
+typedef struct {
+    char     name[XNUSU_PATH_MAX];
+    uint32_t mode;        /* Unix mode bits (e.g. 0644 / 0755) */
+    uint32_t uncomp_size;
+    uint32_t crc32;
+    uint16_t method;      /* 0 = stored, 8 = deflate */
+} xnusu_zip_entry_info_t;
+
+typedef int (*xnusu_zip_entry_cb_t)(
+    const xnusu_zip_entry_info_t *info,
+    const uint8_t *data,
+    size_t data_len,
+    void *ctx);
+
+bool xnusu_zip_path_safe(const char *name);
+int  xnusu_zip_extract_cb(
+    const uint8_t *zip_data,
+    size_t zip_len,
+    uint32_t max_entries,
+    uint64_t max_single,
+    uint64_t max_total,
+    xnusu_zip_entry_cb_t cb,
+    void *ctx);
+
+typedef struct {
+    const char    *name;
+    uint32_t       mode;
+    const uint8_t *data;
+    size_t         len;
+} xnusu_zip_build_item_t;
+
+int xnusu_zip_build(
+    const xnusu_zip_build_item_t *items,
+    size_t count,
+    uint8_t **out_buf,
+    size_t *out_len);
+
+/* --- macho_info.c --- */
+typedef struct {
+    bool     has_arm64e;
+    bool     has_arm64;
+    bool     is_dylib;
+    bool     is_executable;
+    bool     is_signed;
+    bool     min_segalign_16k;
+    uint8_t  cs_page_log2; /* e.g. 14 = 16 KiB, 12 = 4 KiB */
+    uint8_t  cdhash[XNUSU_CDHASH_LEN];
+    char     signing_id[XNUSU_SIGNING_ID_MAX];
+    char     team_id[XNUSU_TEAM_ID_MAX];
+} xnusu_macho_info_t;
+
+int xnusu_macho_inspect(const uint8_t *buf, size_t len, xnusu_macho_info_t *out);
+int xnusu_macho_parse_cs_blob(const uint8_t *sb, size_t sb_len, xnusu_macho_info_t *out);
+int xnusu_macho_validate_tweak(const uint8_t *buf, size_t len, bool require_arm64e, char *err_out, size_t err_cap);
+
 /* Low-level LE serialization helpers */
 void     xnusu_put_u16_le(uint8_t *p, uint16_t v);
 void     xnusu_put_u32_le(uint8_t *p, uint32_t v);

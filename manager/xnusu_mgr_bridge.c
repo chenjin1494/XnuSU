@@ -91,7 +91,40 @@ static void scan_modules_into(xnusu_mgr_snapshot_t *snap) {
             dst->version_code = meta.version_code;
             strlcpy(dst->author, meta.author, sizeof(dst->author));
             strlcpy(dst->description, meta.description, sizeof(dst->description));
-            dst->flags = meta.flags;
+            strlcpy(dst->update_json, meta.update_json, sizeof(dst->update_json));
+            uint32_t mflags = meta.flags;
+            char ck[PATH_MAX];
+            snprintf(ck, sizeof(ck), "%s/%s/overlay", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_OVERLAY;
+            snprintf(ck, sizeof(ck), "%s/%s/tweaks", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_TWEAKS;
+            snprintf(ck, sizeof(ck), "%s/%s/post-fs-data", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, X_OK) == 0) mflags |= XNUSU_MOD_FLAG_POST_FS_DATA;
+            snprintf(ck, sizeof(ck), "%s/%s/post-fs-data.sh", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_POST_FS_DATA;
+            snprintf(ck, sizeof(ck), "%s/%s/service", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, X_OK) == 0) mflags |= XNUSU_MOD_FLAG_SERVICE;
+            snprintf(ck, sizeof(ck), "%s/%s/service.sh", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_SERVICE;
+            snprintf(ck, sizeof(ck), "%s/%s/boot-completed", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, X_OK) == 0) mflags |= XNUSU_MOD_FLAG_BOOT_COMPLETE;
+            snprintf(ck, sizeof(ck), "%s/%s/boot-completed.sh", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_BOOT_COMPLETE;
+            snprintf(ck, sizeof(ck), "%s/%s/customize", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, X_OK) == 0) mflags |= XNUSU_MOD_FLAG_CUSTOMIZE;
+            snprintf(ck, sizeof(ck), "%s/%s/customize.sh", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_CUSTOMIZE;
+            snprintf(ck, sizeof(ck), "%s/%s/uninstall", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, X_OK) == 0) mflags |= XNUSU_MOD_FLAG_UNINSTALL;
+            snprintf(ck, sizeof(ck), "%s/%s/uninstall.sh", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_UNINSTALL;
+            snprintf(ck, sizeof(ck), "%s/%s/action", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, X_OK) == 0) mflags |= XNUSU_MOD_FLAG_ACTION;
+            snprintf(ck, sizeof(ck), "%s/%s/action.sh", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_ACTION;
+            snprintf(ck, sizeof(ck), "%s/%s/webroot/index.html", XNUSU_MODULES_DIR, de->d_name);
+            if (access(ck, F_OK) == 0) mflags |= XNUSU_MOD_FLAG_WEBROOT;
+            dst->flags = mflags;
             dst->disabled = access(dis, F_OK) == 0 ? 1u : 0u;
             dst->remove_pending = access(rm, F_OK) == 0 ? 1u : 0u;
         }
@@ -413,4 +446,105 @@ int32_t xnusu_mgr_queue_mod_action(const char *module_id, uint32_t action, int32
                          (const uint8_t *)&req, sizeof(req), NULL, NULL, 0, NULL);
     xnusu_kctl_close(&kc);
     return rc;
+}
+
+static volatile uint32_t g_mgr_tid_seq = 100u;
+
+static uint32_t next_transfer_id(void) {
+    uint32_t id = __atomic_fetch_add(&g_mgr_tid_seq, 1u, __ATOMIC_RELAXED);
+    return id ? id : __atomic_fetch_add(&g_mgr_tid_seq, 1u, __ATOMIC_RELAXED);
+}
+
+int32_t xnusu_mgr_install_zip(
+    const uint8_t *zip_data,
+    size_t zip_len,
+    char *out_json,
+    size_t out_json_cap,
+    int32_t *out_errno) {
+    if (out_errno) *out_errno = 0;
+    if (out_json && out_json_cap > 0) out_json[0] = '\0';
+    if (!zip_data || zip_len == 0 || zip_len > XNUSU_MAX_ZIP_BYTES) {
+        return XNUSU_ERR_INVALID;
+    }
+    xnusu_kctl_t kc;
+    int rc = xnusu_kctl_open_diag(&kc, NULL, out_errno);
+    if (rc != XNUSU_ERR_OK) return rc;
+
+    uint32_t tid = next_transfer_id();
+    rc = xnusu_kctl_blob_put(&kc, tid, 0u, zip_data, zip_len);
+    if (rc != XNUSU_ERR_OK) {
+        xnusu_kctl_close(&kc);
+        return rc;
+    }
+
+    xnusu_rpc_resp_hdr_t resp;
+    memset(&resp, 0, sizeof(resp));
+    rc = xnusu_kctl_rpc_call(
+        &kc, XNUSU_RPC_MOD_INSTALL, tid, NULL, NULL, 0, 30000,
+        &resp, (uint8_t *)out_json, out_json_cap > 0 ? out_json_cap - 1u : 0u);
+    xnusu_kctl_close(&kc);
+    if (rc == XNUSU_ERR_OK && out_json && out_json_cap > 0) {
+        size_t n = resp.data_len < out_json_cap - 1u ? resp.data_len : out_json_cap - 1u;
+        out_json[n] = '\0';
+        return resp.err_code;
+    }
+    return rc;
+}
+
+int32_t xnusu_mgr_rpc_exec(
+    uint32_t op,
+    const char *meta,
+    const uint8_t *req_data,
+    size_t req_len,
+    int32_t timeout_ms,
+    char *out_inline,
+    size_t out_inline_cap,
+    uint32_t *out_dn_tid,
+    int32_t *out_exit_code,
+    int32_t *out_err_code,
+    int32_t *out_errno) {
+    if (out_errno) *out_errno = 0;
+    if (out_dn_tid) *out_dn_tid = 0;
+    if (out_exit_code) *out_exit_code = 0;
+    if (out_err_code) *out_err_code = 0;
+    if (out_inline && out_inline_cap > 0) out_inline[0] = '\0';
+
+    xnusu_kctl_t kc;
+    int rc = xnusu_kctl_open_diag(&kc, NULL, out_errno);
+    if (rc != XNUSU_ERR_OK) return rc;
+
+    xnusu_rpc_resp_hdr_t resp;
+    memset(&resp, 0, sizeof(resp));
+    rc = xnusu_kctl_rpc_call(
+        &kc, op, 0u, meta, req_data, req_len, timeout_ms > 0 ? timeout_ms : 20000,
+        &resp, (uint8_t *)out_inline, out_inline_cap > 0 ? out_inline_cap - 1u : 0u);
+    xnusu_kctl_close(&kc);
+    if (rc == XNUSU_ERR_OK) {
+        if (out_dn_tid) *out_dn_tid = resp.transfer_id;
+        if (out_exit_code) *out_exit_code = resp.exit_code;
+        if (out_err_code) *out_err_code = resp.err_code;
+        if (out_inline && out_inline_cap > 0) {
+            size_t n = resp.data_len < out_inline_cap - 1u ? resp.data_len : out_inline_cap - 1u;
+            out_inline[n] = '\0';
+        }
+    }
+    return rc;
+}
+
+int32_t xnusu_mgr_blob_download(
+    uint32_t transfer_id,
+    uint8_t **out_data,
+    size_t *out_len,
+    int32_t *out_errno) {
+    if (out_errno) *out_errno = 0;
+    xnusu_kctl_t kc;
+    int rc = xnusu_kctl_open_diag(&kc, NULL, out_errno);
+    if (rc != XNUSU_ERR_OK) return rc;
+    rc = xnusu_kctl_blob_get(&kc, transfer_id, 1u, out_data, out_len);
+    xnusu_kctl_close(&kc);
+    return rc;
+}
+
+void xnusu_mgr_free_buf(uint8_t *ptr) {
+    free(ptr);
 }

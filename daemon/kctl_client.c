@@ -209,19 +209,216 @@ int xnusu_kctl_call(
     return (int)rhdr.flags;
 }
 
+int xnusu_kctl_blob_put(
+    xnusu_kctl_t *c,
+    uint32_t transfer_id,
+    uint32_t direction,
+    const uint8_t *data,
+    size_t total_len) {
+    if (!c || c->fd < 0 || transfer_id == 0 || direction > 1u ||
+        !data || total_len == 0 || total_len > XNUSU_MAX_ZIP_BYTES) {
+        return XNUSU_ERR_INVALID;
+    }
+    uint8_t digest[32];
+    xnusu_sha256_bytes(data, total_len, digest);
+
+    uint8_t *tx = (uint8_t *)malloc(sizeof(xnusu_blob_put_hdr_t) + XNUSU_BLOB_CHUNK_MAX);
+    if (!tx) return XNUSU_ERR_IO;
+
+    size_t off = 0;
+    int rc = XNUSU_ERR_OK;
+    while (off < total_len) {
+        size_t take = total_len - off;
+        if (take > XNUSU_BLOB_CHUNK_MAX) take = XNUSU_BLOB_CHUNK_MAX;
+        bool last = (off + take == total_len);
+        xnusu_blob_put_hdr_t bh;
+        memset(&bh, 0, sizeof(bh));
+        bh.transfer_id = transfer_id;
+        bh.direction = direction;
+        bh.offset = (uint32_t)off;
+        bh.total_len = (uint32_t)total_len;
+        bh.chunk_len = (uint32_t)take;
+        bh.flags = last ? 1u : 0u;
+        if (last) memcpy(bh.sha256, digest, 32u);
+        memcpy(tx, &bh, sizeof(bh));
+        memcpy(tx + sizeof(bh), data + off, take);
+        rc = xnusu_kctl_call(c, XNUSU_CMD_BLOB_PUT_CHUNK, tx, sizeof(bh) + take, NULL, NULL, 0, NULL);
+        if (rc != XNUSU_ERR_OK) break;
+        off += take;
+    }
+    free(tx);
+    return rc;
+}
+
+int xnusu_kctl_blob_get(
+    xnusu_kctl_t *c,
+    uint32_t transfer_id,
+    uint32_t direction,
+    uint8_t **out_data,
+    size_t *out_len) {
+    if (!c || c->fd < 0 || transfer_id == 0 || direction > 1u || !out_data || !out_len) {
+        return XNUSU_ERR_INVALID;
+    }
+    *out_data = NULL;
+    *out_len = 0;
+
+    size_t rx_cap = sizeof(xnusu_blob_get_resp_hdr_t) + XNUSU_BLOB_CHUNK_MAX;
+    uint8_t *rx = (uint8_t *)malloc(rx_cap);
+    if (!rx) return XNUSU_ERR_IO;
+
+    uint8_t *full = NULL;
+    size_t total = 0;
+    size_t off = 0;
+    int rc = XNUSU_ERR_OK;
+
+    for (;;) {
+        xnusu_blob_get_req_t gq;
+        gq.transfer_id = transfer_id;
+        gq.direction = direction;
+        gq.offset = (uint32_t)off;
+        gq.max_len = XNUSU_BLOB_CHUNK_MAX;
+        size_t rlen = 0;
+        rc = xnusu_kctl_call(c, XNUSU_CMD_BLOB_GET_CHUNK,
+                             (const uint8_t *)&gq, sizeof(gq),
+                             NULL, rx, rx_cap, &rlen);
+        if (rc != XNUSU_ERR_OK) break;
+        if (rlen < sizeof(xnusu_blob_get_resp_hdr_t)) { rc = XNUSU_ERR_INVALID; break; }
+        xnusu_blob_get_resp_hdr_t rh;
+        memcpy(&rh, rx, sizeof(rh));
+        if (rh.transfer_id != transfer_id || rh.total_len == 0 ||
+            rh.total_len > XNUSU_MAX_ZIP_BYTES ||
+            rlen != sizeof(rh) + (size_t)rh.chunk_len ||
+            rh.offset != off) {
+            rc = XNUSU_ERR_INVALID;
+            break;
+        }
+        if (!full) {
+            total = rh.total_len;
+            full = (uint8_t *)malloc(total);
+            if (!full) { rc = XNUSU_ERR_IO; break; }
+        } else if (rh.total_len != total) {
+            rc = XNUSU_ERR_INVALID;
+            break;
+        }
+        if (rh.chunk_len > total - off) { rc = XNUSU_ERR_INVALID; break; }
+        if (rh.chunk_len > 0) memcpy(full + off, rx + sizeof(rh), rh.chunk_len);
+        off += rh.chunk_len;
+        if (off >= total || rh.chunk_len == 0) break;
+    }
+
+    free(rx);
+    if (rc != XNUSU_ERR_OK || off != total) {
+        free(full);
+        return rc != XNUSU_ERR_OK ? rc : XNUSU_ERR_IO;
+    }
+    *out_data = full;
+    *out_len = total;
+    return XNUSU_ERR_OK;
+}
+
+int xnusu_kctl_rpc_call(
+    xnusu_kctl_t *c,
+    uint32_t op,
+    uint32_t upload_tid,
+    const char *meta,
+    const uint8_t *req_data,
+    size_t req_len,
+    int timeout_ms,
+    xnusu_rpc_resp_hdr_t *out_resp,
+    uint8_t *resp_inline,
+    size_t resp_inline_cap) {
+    if (!c || c->fd < 0 || op == 0 || req_len > XNUSU_RPC_INLINE_MAX || !out_resp) {
+        return XNUSU_ERR_INVALID;
+    }
+    if (req_len > 0 && !req_data) return XNUSU_ERR_INVALID;
+    memset(out_resp, 0, sizeof(*out_resp));
+
+    size_t tx_len = sizeof(xnusu_rpc_req_hdr_t) + req_len;
+    uint8_t *tx = (uint8_t *)calloc(1, tx_len);
+    if (!tx) return XNUSU_ERR_IO;
+    xnusu_rpc_req_hdr_t rh;
+    memset(&rh, 0, sizeof(rh));
+    rh.op = op;
+    rh.transfer_id = upload_tid;
+    rh.data_len = (uint32_t)req_len;
+    if (meta && meta[0] != '\0') {
+        size_t mlen = strlen(meta);
+        if (mlen >= sizeof(rh.meta)) mlen = sizeof(rh.meta) - 1u;
+        memcpy(rh.meta, meta, mlen);
+    }
+    memcpy(tx, &rh, sizeof(rh));
+    if (req_len > 0) memcpy(tx + sizeof(rh), req_data, req_len);
+
+    xnusu_rpc_resp_hdr_t sub;
+    size_t slen = 0;
+    int rc = xnusu_kctl_call(c, XNUSU_CMD_RPC_SUBMIT, tx, tx_len, NULL,
+                             (uint8_t *)&sub, sizeof(sub), &slen);
+    free(tx);
+    if (rc != XNUSU_ERR_OK || slen != sizeof(sub) || sub.req_id == 0) {
+        return rc != XNUSU_ERR_OK ? rc : XNUSU_ERR_IO;
+    }
+
+    size_t rx_cap = sizeof(xnusu_rpc_resp_hdr_t) + XNUSU_RPC_INLINE_MAX;
+    uint8_t *rx = (uint8_t *)malloc(rx_cap);
+    if (!rx) return XNUSU_ERR_IO;
+
+    int elapsed = 0;
+    if (timeout_ms <= 0) timeout_ms = 20000;
+    uint32_t req_id = sub.req_id;
+    rc = XNUSU_ERR_IO;
+
+    while (elapsed < timeout_ms) {
+        size_t rlen = 0;
+        int frc = xnusu_kctl_call(c, XNUSU_CMD_RPC_FETCH,
+                                  (const uint8_t *)&req_id, sizeof(req_id),
+                                  NULL, rx, rx_cap, &rlen);
+        if (frc != XNUSU_ERR_OK || rlen < sizeof(xnusu_rpc_resp_hdr_t)) {
+            rc = frc != XNUSU_ERR_OK ? frc : XNUSU_ERR_IO;
+            break;
+        }
+        xnusu_rpc_resp_hdr_t fh;
+        memcpy(&fh, rx, sizeof(fh));
+        if (fh.state == XNUSU_RPC_ST_DONE) {
+            if (rlen != sizeof(fh) + (size_t)fh.data_len) {
+                rc = XNUSU_ERR_INVALID;
+                break;
+            }
+            *out_resp = fh;
+            if (fh.data_len > 0 && resp_inline && resp_inline_cap > 0) {
+                size_t copy_n = fh.data_len < resp_inline_cap ? fh.data_len : resp_inline_cap;
+                memcpy(resp_inline, rx + sizeof(fh), copy_n);
+            }
+            rc = XNUSU_ERR_OK;
+            break;
+        }
+        if (fh.state == XNUSU_RPC_ST_NONE) {
+            rc = XNUSU_ERR_NOT_FOUND;
+            break;
+        }
+        usleep(100000);
+        elapsed += 100;
+    }
+    free(rx);
+    return rc;
+}
+
 int xnusu_fs_mkdir_p(const char *path, uint32_t mode) {
     if (!path || path[0] != '/') return XNUSU_ERR_INVALID;
     char tmp[PATH_MAX];
     size_t len = strlen(path);
     if (len == 0 || len >= sizeof(tmp)) return XNUSU_ERR_INVALID;
     memcpy(tmp, path, len + 1u);
+    struct stat st;
     for (char *p = tmp + 1; *p != '\0'; p++) {
         if (*p == '/') {
             *p = '\0';
-            if (mkdir(tmp, (mode_t)mode) != 0 && errno != EEXIST) return XNUSU_ERR_IO;
+            if (!(stat(tmp, &st) == 0 && S_ISDIR(st.st_mode))) {
+                if (mkdir(tmp, (mode_t)mode) != 0 && errno != EEXIST) return XNUSU_ERR_IO;
+            }
             *p = '/';
         }
     }
+    if (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)) return XNUSU_ERR_OK;
     if (mkdir(tmp, (mode_t)mode) != 0 && errno != EEXIST) return XNUSU_ERR_IO;
     return XNUSU_ERR_OK;
 }

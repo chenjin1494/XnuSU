@@ -13,14 +13,18 @@
 #include <libkern/libkern.h>
 #include <pexpert/pexpert.h>
 #include <sys/codesign.h>
+#include <sys/fcntl.h>
 #include <sys/kauth.h>
 #include <sys/kern_control.h>
 #include <sys/mbuf.h>
 #include <sys/namei.h>
 #include <sys/proc.h>
 #include <sys/proc_internal.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/sysproto.h>
 #include <sys/systm.h>
+#include <sys/time.h>
 #include <sys/vnode.h>
 
 #define XNUSU_K_ROOT              "/private/var/db/.xnusu.4b8f1d7c"
@@ -40,9 +44,15 @@
 
 #define XNUSU_K_FILE_MAGIC_ALLOW  0x5853414Cu
 #define XNUSU_K_FILE_MAGIC_OVL    0x58534F56u
+#define XNUSU_K_FILE_MAGIC_STATE  0x58535354u
 #define XNUSU_K_FILE_MAGIC_TWEAK  0x58535446u
 #define XNUSU_K_FILE_VERSION      1u
 #define XNUSU_K_FILE_HDR_BYTES    48u
+#define XNUSU_K_STATE_REC_BYTES   40u
+#define XNUSU_K_ALLOW_FILE        XNUSU_K_ROOT "/allowlist.bin"
+#define XNUSU_K_OVL_FILE          XNUSU_K_ROOT "/overlays.bin"
+#define XNUSU_K_TWEAKS_FILE       XNUSU_K_ROOT "/tweaks.bin"
+#define XNUSU_K_STATE_FILE        XNUSU_K_ROOT "/state.bin"
 
 enum {
 	XNUSU_K_MAX_RULES      = 64,
@@ -101,11 +111,23 @@ enum {
 	XNUSU_K_CMD_QUEUE_MOD_ACTION  = 16,
 	XNUSU_K_CMD_POP_MOD_ACTION    = 17,
 	XNUSU_K_CMD_GET_SYNC_STATE    = 18,
+	XNUSU_K_CMD_RPC_SUBMIT        = 19,
+	XNUSU_K_CMD_RPC_POP           = 20,
+	XNUSU_K_CMD_RPC_COMPLETE      = 21,
+	XNUSU_K_CMD_RPC_FETCH         = 22,
+	XNUSU_K_CMD_BLOB_PUT_CHUNK    = 23,
+	XNUSU_K_CMD_BLOB_GET_CHUNK    = 24,
 };
 
 #define XNUSU_K_LOG_RING_BYTES    8192u
 #define XNUSU_K_MOD_ACT_QUEUE_CAP 16u
 #define XNUSU_K_EVENT_RING_CAP    12u
+#define XNUSU_K_RPC_CAP           8u
+#define XNUSU_K_RPC_META_MAX      128u
+#define XNUSU_K_RPC_INLINE_MAX    (48u * 1024u)
+#define XNUSU_K_BLOB_CHUNK_MAX    (48u * 1024u)
+#define XNUSU_K_MAX_BLOB_BYTES    (16u * 1024u * 1024u)
+#define XNUSU_K_RPC_TTL_SEC       60u
 #define XNUSU_K_CONTAINER_PRE     "/private/var/containers/Bundle/Application/"
 #define XNUSU_K_CONTAINER_PRE_LEN 43u
 #define XNUSU_K_CONTAINER_WC      "/private/var/containers/Bundle/Application/*/"
@@ -268,8 +290,110 @@ typedef struct {
 	uint32_t manual_safe_active;
 	uint32_t manual_safe_reason;
 	uint32_t pending_mod_actions;
-	uint32_t reserved;
+	uint32_t pending_rpcs;
 } xnusu_k_sync_state_t;
+
+enum {
+	XNUSU_K_RPC_ST_NONE    = 0,
+	XNUSU_K_RPC_ST_PENDING = 1,
+	XNUSU_K_RPC_ST_DONE    = 2,
+};
+
+typedef struct {
+	uint32_t req_id;
+	uint32_t op;
+	uint32_t transfer_id;
+	uint32_t data_len;
+	char     meta[XNUSU_K_RPC_META_MAX];
+} xnusu_k_rpc_req_hdr_t;
+
+typedef struct {
+	uint32_t req_id;
+	uint32_t state;
+	int32_t  err_code;
+	int32_t  exit_code;
+	uint32_t transfer_id;
+	uint32_t data_len;
+} xnusu_k_rpc_resp_hdr_t;
+
+typedef struct {
+	uint32_t transfer_id;
+	uint32_t direction;
+	uint32_t offset;
+	uint32_t total_len;
+	uint32_t chunk_len;
+	uint32_t flags;
+	uint8_t  sha256[32];
+} xnusu_k_blob_put_hdr_t;
+
+typedef struct {
+	uint32_t transfer_id;
+	uint32_t direction;
+	uint32_t offset;
+	uint32_t max_len;
+} xnusu_k_blob_get_req_t;
+
+typedef struct {
+	uint32_t transfer_id;
+	uint32_t offset;
+	uint32_t total_len;
+	uint32_t chunk_len;
+} xnusu_k_blob_get_resp_hdr_t;
+
+typedef struct {
+	uint8_t  active;
+	uint8_t  reserved[3];
+	uint32_t req_id;
+	uint32_t op;
+	uint32_t transfer_id;
+	uint32_t owner_pid;
+	uint32_t owner_pidver;
+	uint32_t data_len;
+	uint64_t stamp_sec;
+	char     meta[XNUSU_K_RPC_META_MAX];
+	uint8_t *data;
+} xnusu_k_rpc_entry_t;
+
+typedef struct {
+	uint8_t  active;
+	uint8_t  reserved[3];
+	uint32_t req_id;
+	uint32_t owner_pid;
+	uint32_t owner_pidver;
+	uint32_t upload_tid;
+	uint64_t stamp_sec;
+} xnusu_k_rpc_inflight_t;
+
+typedef struct {
+	uint8_t  active;
+	uint8_t  reserved[3];
+	uint32_t req_id;
+	uint32_t owner_pid;
+	uint32_t owner_pidver;
+	int32_t  err_code;
+	int32_t  exit_code;
+	uint32_t transfer_id;
+	uint32_t data_len;
+	uint64_t stamp_sec;
+	uint8_t *data;
+} xnusu_k_rpc_done_t;
+
+typedef struct {
+	uint8_t  active;
+	uint8_t  finalized;
+	uint8_t  reserved[2];
+	uint32_t transfer_id;
+	uint32_t owner_pid;
+	uint32_t owner_pidver;
+	uint32_t total_len;
+	uint64_t stamp_sec;
+	uint8_t *buf;
+} xnusu_k_blob_slot_t;
+
+typedef struct {
+	uint8_t *ptr;
+	size_t   len;
+} xnusu_k_deferred_free_t;
 
 typedef struct {
 	uint32_t seq;
@@ -361,6 +485,7 @@ static uint64_t g_xnusu_next_seq = 1;
 static uint32_t g_xnusu_safe_active = 0;
 static uint32_t g_xnusu_safe_reason = 0;
 static uint32_t g_xnusu_boot_attempts = 0;
+static uint32_t g_xnusu_boot_preloaded = 0;
 
 static uint64_t g_xnusu_grants = 0;
 static uint64_t g_xnusu_denies = 0;
@@ -378,6 +503,81 @@ static uint32_t g_xnusu_mod_q_head = 0;
 static uint32_t g_xnusu_mod_q_count = 0;
 static xnusu_k_event_t g_xnusu_events[XNUSU_K_EVENT_RING_CAP];
 static uint32_t g_xnusu_event_seq = 0;
+static uint32_t g_xnusu_rpc_next_id = 1;
+static xnusu_k_rpc_entry_t g_xnusu_rpc_q[XNUSU_K_RPC_CAP];
+static xnusu_k_rpc_inflight_t g_xnusu_rpc_inflight[XNUSU_K_RPC_CAP];
+static xnusu_k_rpc_done_t g_xnusu_rpc_done[XNUSU_K_RPC_CAP];
+static xnusu_k_blob_slot_t g_xnusu_blob_up;
+static xnusu_k_blob_slot_t g_xnusu_blob_dn;
+
+static uint64_t
+xnusu_k_uptime_sec(void)
+{
+	struct timespec ts;
+	nanouptime(&ts);
+	return ts.tv_sec > 0 ? (uint64_t)ts.tv_sec : 0u;
+}
+
+static void
+xnusu_k_free_push(xnusu_k_deferred_free_t *list, uint32_t *count, uint32_t cap, uint8_t *ptr, size_t len)
+{
+	if (ptr != NULL && len > 0 && *count < cap) {
+		list[*count].ptr = ptr;
+		list[*count].len = len;
+		(*count)++;
+	}
+}
+
+static void
+xnusu_k_free_flush(xnusu_k_deferred_free_t *list, uint32_t count)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		kfree_data(list[i].ptr, list[i].len);
+	}
+}
+
+static void
+xnusu_k_rpc_sweep_locked(uint64_t now_sec, xnusu_k_deferred_free_t *flist, uint32_t *fcount, uint32_t fcap)
+{
+	if (g_xnusu_blob_up.active && now_sec >= g_xnusu_blob_up.stamp_sec &&
+	    (now_sec - g_xnusu_blob_up.stamp_sec) > XNUSU_K_RPC_TTL_SEC) {
+		xnusu_k_free_push(flist, fcount, fcap, g_xnusu_blob_up.buf, g_xnusu_blob_up.total_len);
+		memset(&g_xnusu_blob_up, 0, sizeof(g_xnusu_blob_up));
+	}
+	if (g_xnusu_blob_dn.active && now_sec >= g_xnusu_blob_dn.stamp_sec &&
+	    (now_sec - g_xnusu_blob_dn.stamp_sec) > XNUSU_K_RPC_TTL_SEC) {
+		xnusu_k_free_push(flist, fcount, fcap, g_xnusu_blob_dn.buf, g_xnusu_blob_dn.total_len);
+		memset(&g_xnusu_blob_dn, 0, sizeof(g_xnusu_blob_dn));
+	}
+	for (uint32_t i = 0; i < XNUSU_K_RPC_CAP; i++) {
+		if (g_xnusu_rpc_q[i].active && now_sec >= g_xnusu_rpc_q[i].stamp_sec &&
+		    (now_sec - g_xnusu_rpc_q[i].stamp_sec) > XNUSU_K_RPC_TTL_SEC) {
+			xnusu_k_free_push(flist, fcount, fcap, g_xnusu_rpc_q[i].data, g_xnusu_rpc_q[i].data_len);
+			memset(&g_xnusu_rpc_q[i], 0, sizeof(g_xnusu_rpc_q[i]));
+		}
+		if (g_xnusu_rpc_inflight[i].active && now_sec >= g_xnusu_rpc_inflight[i].stamp_sec &&
+		    (now_sec - g_xnusu_rpc_inflight[i].stamp_sec) > XNUSU_K_RPC_TTL_SEC) {
+			memset(&g_xnusu_rpc_inflight[i], 0, sizeof(g_xnusu_rpc_inflight[i]));
+		}
+		if (g_xnusu_rpc_done[i].active && now_sec >= g_xnusu_rpc_done[i].stamp_sec &&
+		    (now_sec - g_xnusu_rpc_done[i].stamp_sec) > XNUSU_K_RPC_TTL_SEC) {
+			xnusu_k_free_push(flist, fcount, fcap, g_xnusu_rpc_done[i].data, g_xnusu_rpc_done[i].data_len);
+			memset(&g_xnusu_rpc_done[i], 0, sizeof(g_xnusu_rpc_done[i]));
+		}
+	}
+}
+
+static uint32_t
+xnusu_k_rpc_pending_count_locked(void)
+{
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < XNUSU_K_RPC_CAP; i++) {
+		if (g_xnusu_rpc_q[i].active) {
+			n++;
+		}
+	}
+	return n;
+}
 
 static void
 xnusu_k_record_event(uint32_t kind, uint32_t pid, uint32_t reason, int32_t err, const char *path, const char *sid)
@@ -2197,11 +2397,498 @@ xnusu_ctl_send(kern_ctl_ref kctlref, u_int32_t unit, void *unitinfo, mbuf_t m, i
 			.manual_safe_active = g_xnusu_manual_safe_active,
 			.manual_safe_reason = g_xnusu_manual_safe_reason,
 			.pending_mod_actions = g_xnusu_mod_q_count,
-			.reserved = 0,
+			.pending_rpcs = xnusu_k_rpc_pending_count_locked(),
 		};
 		lck_rw_done(&g_xnusu_rw);
 		kfree_data(rx, frame_len);
 		return xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, &ss, (uint32_t)sizeof(ss));
+	}
+	case XNUSU_K_CMD_RPC_SUBMIT: {
+		if (plen < sizeof(xnusu_k_rpc_req_hdr_t)) {
+			break;
+		}
+		xnusu_k_rpc_req_hdr_t rh;
+		memcpy(&rh, payload, sizeof(rh));
+		rh.meta[XNUSU_K_RPC_META_MAX - 1] = '\0';
+		if (rh.op == 0 || rh.data_len > XNUSU_K_RPC_INLINE_MAX ||
+		    plen != sizeof(rh) + (size_t)rh.data_len) {
+			rc = XNUSU_K_ERR_INVALID;
+			break;
+		}
+		uint8_t *copy = NULL;
+		if (rh.data_len > 0) {
+			copy = kalloc_data(rh.data_len, Z_WAITOK);
+			if (copy == NULL) {
+				rc = XNUSU_K_ERR_IO;
+				break;
+			}
+			memcpy(copy, payload + sizeof(rh), rh.data_len);
+		}
+		xnusu_k_deferred_free_t flist[24];
+		uint32_t fcount = 0;
+		uint64_t now_sec = xnusu_k_uptime_sec();
+		uint32_t assigned_id = 0;
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			if (copy != NULL) {
+				kfree_data(copy, rh.data_len);
+			}
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		xnusu_k_rpc_sweep_locked(now_sec, flist, &fcount, 24u);
+		int slot = -1;
+		for (uint32_t i = 0; i < XNUSU_K_RPC_CAP; i++) {
+			if (!g_xnusu_rpc_q[i].active) {
+				slot = (int)i;
+				break;
+			}
+		}
+		if (slot < 0) {
+			lck_rw_done(&g_xnusu_rw);
+			xnusu_k_free_flush(flist, fcount);
+			if (copy != NULL) {
+				kfree_data(copy, rh.data_len);
+			}
+			rc = XNUSU_K_ERR_FULL;
+			break;
+		}
+		assigned_id = g_xnusu_rpc_next_id++;
+		if (assigned_id == 0) {
+			assigned_id = g_xnusu_rpc_next_id++;
+		}
+		xnusu_k_rpc_entry_t *e = &g_xnusu_rpc_q[slot];
+		memset(e, 0, sizeof(*e));
+		e->active = 1;
+		e->req_id = assigned_id;
+		e->op = rh.op;
+		e->transfer_id = rh.transfer_id;
+		e->owner_pid = caller.pid;
+		e->owner_pidver = caller.pidversion;
+		e->data_len = rh.data_len;
+		e->stamp_sec = now_sec;
+		strlcpy(e->meta, rh.meta, sizeof(e->meta));
+		e->data = copy;
+		lck_rw_done(&g_xnusu_rw);
+		xnusu_k_free_flush(flist, fcount);
+
+		xnusu_k_rpc_resp_hdr_t resp;
+		memset(&resp, 0, sizeof(resp));
+		resp.req_id = assigned_id;
+		resp.state = XNUSU_K_RPC_ST_PENDING;
+		kfree_data(rx, frame_len);
+		return xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, &resp, (uint32_t)sizeof(resp));
+	}
+	case XNUSU_K_CMD_RPC_POP: {
+		if (caller.uid != 0) {
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		xnusu_k_deferred_free_t flist[24];
+		uint32_t fcount = 0;
+		uint64_t now_sec = xnusu_k_uptime_sec();
+		xnusu_k_rpc_req_hdr_t out_hdr;
+		memset(&out_hdr, 0, sizeof(out_hdr));
+		uint8_t *out_data = NULL;
+		uint32_t out_dlen = 0;
+		bool have = false;
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		xnusu_k_rpc_sweep_locked(now_sec, flist, &fcount, 24u);
+		int best = -1;
+		for (uint32_t i = 0; i < XNUSU_K_RPC_CAP; i++) {
+			if (!g_xnusu_rpc_q[i].active) {
+				continue;
+			}
+			if (best < 0 || g_xnusu_rpc_q[i].req_id < g_xnusu_rpc_q[best].req_id) {
+				best = (int)i;
+			}
+		}
+		if (best >= 0) {
+			xnusu_k_rpc_entry_t *e = &g_xnusu_rpc_q[best];
+			int islot = -1;
+			for (uint32_t j = 0; j < XNUSU_K_RPC_CAP; j++) {
+				if (!g_xnusu_rpc_inflight[j].active) {
+					islot = (int)j;
+					break;
+				}
+			}
+			if (islot >= 0) {
+				g_xnusu_rpc_inflight[islot].active = 1;
+				g_xnusu_rpc_inflight[islot].req_id = e->req_id;
+				g_xnusu_rpc_inflight[islot].owner_pid = e->owner_pid;
+				g_xnusu_rpc_inflight[islot].owner_pidver = e->owner_pidver;
+				g_xnusu_rpc_inflight[islot].upload_tid = e->transfer_id;
+				g_xnusu_rpc_inflight[islot].stamp_sec = now_sec;
+			}
+			out_hdr.req_id = e->req_id;
+			out_hdr.op = e->op;
+			out_hdr.transfer_id = e->transfer_id;
+			out_hdr.data_len = e->data_len;
+			strlcpy(out_hdr.meta, e->meta, sizeof(out_hdr.meta));
+			out_data = e->data;
+			out_dlen = e->data_len;
+			memset(e, 0, sizeof(*e));
+			have = true;
+		}
+		lck_rw_done(&g_xnusu_rw);
+		xnusu_k_free_flush(flist, fcount);
+		if (!have) {
+			kfree_data(rx, frame_len);
+			return xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, &out_hdr, (uint32_t)sizeof(out_hdr));
+		}
+		size_t total_out = sizeof(out_hdr) + (size_t)out_dlen;
+		uint8_t *tx = kalloc_data(total_out, Z_WAITOK);
+		if (tx == NULL) {
+			if (out_data != NULL) {
+				kfree_data(out_data, out_dlen);
+			}
+			rc = XNUSU_K_ERR_IO;
+			break;
+		}
+		memcpy(tx, &out_hdr, sizeof(out_hdr));
+		if (out_dlen > 0 && out_data != NULL) {
+			memcpy(tx + sizeof(out_hdr), out_data, out_dlen);
+			kfree_data(out_data, out_dlen);
+		}
+		errno_t rerr = xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, tx, (uint32_t)total_out);
+		kfree_data(tx, total_out);
+		kfree_data(rx, frame_len);
+		return rerr;
+	}
+	case XNUSU_K_CMD_RPC_COMPLETE: {
+		if (caller.uid != 0) {
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		if (plen < sizeof(xnusu_k_rpc_resp_hdr_t)) {
+			break;
+		}
+		xnusu_k_rpc_resp_hdr_t rh;
+		memcpy(&rh, payload, sizeof(rh));
+		if (rh.req_id == 0 || rh.data_len > XNUSU_K_RPC_INLINE_MAX ||
+		    plen != sizeof(rh) + (size_t)rh.data_len) {
+			rc = XNUSU_K_ERR_INVALID;
+			break;
+		}
+		uint8_t *copy = NULL;
+		if (rh.data_len > 0) {
+			copy = kalloc_data(rh.data_len, Z_WAITOK);
+			if (copy == NULL) {
+				rc = XNUSU_K_ERR_IO;
+				break;
+			}
+			memcpy(copy, payload + sizeof(rh), rh.data_len);
+		}
+		xnusu_k_deferred_free_t flist[24];
+		uint32_t fcount = 0;
+		uint64_t now_sec = xnusu_k_uptime_sec();
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		xnusu_k_rpc_sweep_locked(now_sec, flist, &fcount, 24u);
+		uint32_t opid = 0, opver = 0, up_tid = 0;
+		for (uint32_t i = 0; i < XNUSU_K_RPC_CAP; i++) {
+			if (g_xnusu_rpc_inflight[i].active && g_xnusu_rpc_inflight[i].req_id == rh.req_id) {
+				opid = g_xnusu_rpc_inflight[i].owner_pid;
+				opver = g_xnusu_rpc_inflight[i].owner_pidver;
+				up_tid = g_xnusu_rpc_inflight[i].upload_tid;
+				memset(&g_xnusu_rpc_inflight[i], 0, sizeof(g_xnusu_rpc_inflight[i]));
+				break;
+			}
+		}
+		if (up_tid != 0 && g_xnusu_blob_up.active && g_xnusu_blob_up.transfer_id == up_tid) {
+			xnusu_k_free_push(flist, &fcount, 24u, g_xnusu_blob_up.buf, g_xnusu_blob_up.total_len);
+			memset(&g_xnusu_blob_up, 0, sizeof(g_xnusu_blob_up));
+		}
+		if (rh.transfer_id != 0 && g_xnusu_blob_dn.active && g_xnusu_blob_dn.transfer_id == rh.transfer_id) {
+			g_xnusu_blob_dn.owner_pid = opid;
+			g_xnusu_blob_dn.owner_pidver = opver;
+			g_xnusu_blob_dn.stamp_sec = now_sec;
+		}
+		int dslot = -1;
+		for (uint32_t i = 0; i < XNUSU_K_RPC_CAP; i++) {
+			if (!g_xnusu_rpc_done[i].active) {
+				dslot = (int)i;
+				break;
+			}
+		}
+		if (dslot < 0) {
+			/* Evict oldest completed entry so daemon never wedges. */
+			dslot = 0;
+			for (uint32_t i = 1; i < XNUSU_K_RPC_CAP; i++) {
+				if (g_xnusu_rpc_done[i].req_id < g_xnusu_rpc_done[dslot].req_id) {
+					dslot = (int)i;
+				}
+			}
+			xnusu_k_free_push(flist, &fcount, 24u, g_xnusu_rpc_done[dslot].data, g_xnusu_rpc_done[dslot].data_len);
+		}
+		xnusu_k_rpc_done_t *d = &g_xnusu_rpc_done[dslot];
+		memset(d, 0, sizeof(*d));
+		d->active = 1;
+		d->req_id = rh.req_id;
+		d->owner_pid = opid;
+		d->owner_pidver = opver;
+		d->err_code = rh.err_code;
+		d->exit_code = rh.exit_code;
+		d->transfer_id = rh.transfer_id;
+		d->data_len = rh.data_len;
+		d->stamp_sec = now_sec;
+		d->data = copy;
+		lck_rw_done(&g_xnusu_rw);
+		xnusu_k_free_flush(flist, fcount);
+		rc = XNUSU_K_ERR_OK;
+		break;
+	}
+	case XNUSU_K_CMD_RPC_FETCH: {
+		if (plen != sizeof(uint32_t)) {
+			break;
+		}
+		uint32_t req_id = 0;
+		memcpy(&req_id, payload, sizeof(req_id));
+		if (req_id == 0) {
+			rc = XNUSU_K_ERR_INVALID;
+			break;
+		}
+		xnusu_k_deferred_free_t flist[24];
+		uint32_t fcount = 0;
+		uint64_t now_sec = xnusu_k_uptime_sec();
+		xnusu_k_rpc_resp_hdr_t resp;
+		memset(&resp, 0, sizeof(resp));
+		resp.req_id = req_id;
+		uint8_t *out_data = NULL;
+		uint32_t out_dlen = 0;
+		bool denied = false;
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			denied = true;
+		} else {
+			xnusu_k_rpc_sweep_locked(now_sec, flist, &fcount, 24u);
+			for (uint32_t i = 0; i < XNUSU_K_RPC_CAP; i++) {
+				xnusu_k_rpc_done_t *d = &g_xnusu_rpc_done[i];
+				if (d->active && d->req_id == req_id) {
+					if (caller.uid != 0 &&
+					    (d->owner_pid != caller.pid || d->owner_pidver != caller.pidversion)) {
+						denied = true;
+						break;
+					}
+					resp.state = XNUSU_K_RPC_ST_DONE;
+					resp.err_code = d->err_code;
+					resp.exit_code = d->exit_code;
+					resp.transfer_id = d->transfer_id;
+					resp.data_len = d->data_len;
+					out_data = d->data;
+					out_dlen = d->data_len;
+					memset(d, 0, sizeof(*d));
+					break;
+				}
+			}
+			if (!denied && resp.state == XNUSU_K_RPC_ST_NONE) {
+				for (uint32_t i = 0; i < XNUSU_K_RPC_CAP; i++) {
+					if (g_xnusu_rpc_q[i].active && g_xnusu_rpc_q[i].req_id == req_id) {
+						if (caller.uid != 0 &&
+						    (g_xnusu_rpc_q[i].owner_pid != caller.pid ||
+						     g_xnusu_rpc_q[i].owner_pidver != caller.pidversion)) {
+							denied = true;
+						} else {
+							resp.state = XNUSU_K_RPC_ST_PENDING;
+						}
+						break;
+					}
+					if (g_xnusu_rpc_inflight[i].active && g_xnusu_rpc_inflight[i].req_id == req_id) {
+						if (caller.uid != 0 &&
+						    (g_xnusu_rpc_inflight[i].owner_pid != caller.pid ||
+						     g_xnusu_rpc_inflight[i].owner_pidver != caller.pidversion)) {
+							denied = true;
+						} else {
+							resp.state = XNUSU_K_RPC_ST_PENDING;
+						}
+						break;
+					}
+				}
+			}
+		}
+		lck_rw_done(&g_xnusu_rw);
+		xnusu_k_free_flush(flist, fcount);
+		if (denied) {
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		size_t total_out = sizeof(resp) + (size_t)out_dlen;
+		uint8_t *tx = kalloc_data(total_out, Z_WAITOK);
+		if (tx == NULL) {
+			if (out_data != NULL) {
+				kfree_data(out_data, out_dlen);
+			}
+			rc = XNUSU_K_ERR_IO;
+			break;
+		}
+		memcpy(tx, &resp, sizeof(resp));
+		if (out_dlen > 0 && out_data != NULL) {
+			memcpy(tx + sizeof(resp), out_data, out_dlen);
+			kfree_data(out_data, out_dlen);
+		}
+		errno_t rerr = xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, tx, (uint32_t)total_out);
+		kfree_data(tx, total_out);
+		kfree_data(rx, frame_len);
+		return rerr;
+	}
+	case XNUSU_K_CMD_BLOB_PUT_CHUNK: {
+		if (plen < sizeof(xnusu_k_blob_put_hdr_t)) {
+			break;
+		}
+		xnusu_k_blob_put_hdr_t bh;
+		memcpy(&bh, payload, sizeof(bh));
+		if (bh.transfer_id == 0 || bh.direction > 1u ||
+		    bh.total_len == 0 || bh.total_len > XNUSU_K_MAX_BLOB_BYTES ||
+		    bh.chunk_len > XNUSU_K_BLOB_CHUNK_MAX ||
+		    bh.offset > bh.total_len || bh.chunk_len > (bh.total_len - bh.offset) ||
+		    plen != sizeof(bh) + (size_t)bh.chunk_len) {
+			rc = XNUSU_K_ERR_INVALID;
+			break;
+		}
+		if (bh.direction == 1u && caller.uid != 0) {
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		uint8_t *new_buf = NULL;
+		if (bh.offset == 0) {
+			new_buf = kalloc_data(bh.total_len, Z_WAITOK);
+			if (new_buf == NULL) {
+				rc = XNUSU_K_ERR_IO;
+				break;
+			}
+			memset(new_buf, 0, bh.total_len);
+		}
+		xnusu_k_deferred_free_t flist[24];
+		uint32_t fcount = 0;
+		uint64_t now_sec = xnusu_k_uptime_sec();
+		uint16_t err_out = XNUSU_K_ERR_OK;
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		if (bh.direction == 0u && !xnusu_k_is_admin_locked(&caller)) {
+			err_out = XNUSU_K_ERR_DENIED;
+		} else {
+			xnusu_k_rpc_sweep_locked(now_sec, flist, &fcount, 24u);
+			xnusu_k_blob_slot_t *slot = (bh.direction == 0u) ? &g_xnusu_blob_up : &g_xnusu_blob_dn;
+			if (bh.offset == 0) {
+				if (slot->active && caller.uid != 0 &&
+				    (slot->owner_pid != caller.pid || slot->owner_pidver != caller.pidversion) &&
+				    (now_sec >= slot->stamp_sec && (now_sec - slot->stamp_sec) <= XNUSU_K_RPC_TTL_SEC)) {
+					err_out = XNUSU_K_ERR_FULL;
+				} else {
+					xnusu_k_free_push(flist, &fcount, 24u, slot->buf, slot->total_len);
+					slot->active = 1;
+					slot->finalized = 0;
+					slot->transfer_id = bh.transfer_id;
+					slot->owner_pid = caller.pid;
+					slot->owner_pidver = caller.pidversion;
+					slot->total_len = bh.total_len;
+					slot->stamp_sec = now_sec;
+					slot->buf = new_buf;
+					new_buf = NULL;
+				}
+			} else if (!slot->active || slot->transfer_id != bh.transfer_id ||
+			    slot->total_len != bh.total_len || slot->finalized != 0 ||
+			    (caller.uid != 0 && (slot->owner_pid != caller.pid || slot->owner_pidver != caller.pidversion))) {
+				err_out = XNUSU_K_ERR_INVALID;
+			}
+			if (err_out == XNUSU_K_ERR_OK) {
+				if (bh.chunk_len > 0) {
+					memcpy(slot->buf + bh.offset, payload + sizeof(bh), bh.chunk_len);
+				}
+				slot->stamp_sec = now_sec;
+				if ((bh.flags & 1u) != 0u) {
+					uint8_t digest[32];
+					xnusu_k_sha256(slot->buf, slot->total_len, digest);
+					if (!xnusu_k_ct_eq(digest, bh.sha256, 32u)) {
+						xnusu_k_free_push(flist, &fcount, 24u, slot->buf, slot->total_len);
+						memset(slot, 0, sizeof(*slot));
+						err_out = XNUSU_K_ERR_INVALID;
+					} else {
+						slot->finalized = 1;
+					}
+				}
+			}
+		}
+		lck_rw_done(&g_xnusu_rw);
+		if (new_buf != NULL) {
+			kfree_data(new_buf, bh.total_len);
+		}
+		xnusu_k_free_flush(flist, fcount);
+		if (err_out == XNUSU_K_ERR_DENIED) {
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+		}
+		rc = err_out;
+		break;
+	}
+	case XNUSU_K_CMD_BLOB_GET_CHUNK: {
+		if (plen != sizeof(xnusu_k_blob_get_req_t)) {
+			break;
+		}
+		xnusu_k_blob_get_req_t gq;
+		memcpy(&gq, payload, sizeof(gq));
+		if (gq.transfer_id == 0 || gq.direction > 1u ||
+		    gq.max_len == 0 || gq.max_len > XNUSU_K_BLOB_CHUNK_MAX) {
+			rc = XNUSU_K_ERR_INVALID;
+			break;
+		}
+		if (gq.direction == 0u && caller.uid != 0) {
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		xnusu_k_blob_get_resp_hdr_t rh;
+		memset(&rh, 0, sizeof(rh));
+		size_t alloc_sz = sizeof(rh) + (size_t)gq.max_len;
+		uint8_t *tx = kalloc_data(alloc_sz, Z_WAITOK);
+		if (tx == NULL) {
+			rc = XNUSU_K_ERR_IO;
+			break;
+		}
+		size_t total_out = 0;
+		uint16_t err_out = XNUSU_K_ERR_OK;
+		lck_rw_lock_shared(&g_xnusu_rw);
+		if (gq.direction == 1u && !xnusu_k_is_admin_locked(&caller)) {
+			err_out = XNUSU_K_ERR_DENIED;
+		} else {
+			xnusu_k_blob_slot_t *slot = (gq.direction == 0u) ? &g_xnusu_blob_up : &g_xnusu_blob_dn;
+			if (!slot->active || slot->finalized == 0 || slot->transfer_id != gq.transfer_id) {
+				err_out = XNUSU_K_ERR_NOT_FOUND;
+			} else if (gq.direction == 1u && caller.uid != 0 &&
+			    (slot->owner_pid != caller.pid || slot->owner_pidver != caller.pidversion)) {
+				err_out = XNUSU_K_ERR_DENIED;
+			} else if (gq.offset > slot->total_len) {
+				err_out = XNUSU_K_ERR_INVALID;
+			} else {
+				uint32_t avail = slot->total_len - gq.offset;
+				uint32_t take = avail < gq.max_len ? avail : gq.max_len;
+				total_out = sizeof(rh) + (size_t)take;
+				rh.transfer_id = slot->transfer_id;
+				rh.offset = gq.offset;
+				rh.total_len = slot->total_len;
+				rh.chunk_len = take;
+				memcpy(tx, &rh, sizeof(rh));
+				if (take > 0) {
+					memcpy(tx + sizeof(rh), slot->buf + gq.offset, take);
+				}
+			}
+		}
+		lck_rw_done(&g_xnusu_rw);
+		if (err_out != XNUSU_K_ERR_OK) {
+			kfree_data(tx, alloc_sz);
+			if (err_out == XNUSU_K_ERR_DENIED) {
+				__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			}
+			rc = err_out;
+			break;
+		}
+		errno_t rerr = xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, tx, (uint32_t)total_out);
+		kfree_data(tx, alloc_sz);
+		kfree_data(rx, frame_len);
+		return rerr;
 	}
 	default:
 		rc = XNUSU_K_ERR_INVALID;
@@ -2267,14 +2954,222 @@ xnusu_proc_is_manager(proc_t p)
 }
 
 static int
+xnusu_k_boot_read_file(proc_t p, uint64_t scratch, const char *path, size_t max_bytes,
+    uint8_t **out_buf, size_t *out_len)
+{
+	*out_buf = NULL;
+	*out_len = 0;
+	size_t plen = strlen(path) + 1u;
+	if (plen > 0x1f0u) {
+		return EINVAL;
+	}
+	int err = copyout(path, (user_addr_t)scratch, plen);
+	if (err != 0) {
+		return err;
+	}
+	int32_t fd = -1;
+	struct open_args op = { .path = (user_addr_t)scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0 };
+	err = open(p, &op, &fd);
+	if (err != 0) {
+		return err;
+	}
+	int32_t rres = 0;
+	struct fstat64_args sa = { .fd = fd, .ub = (user_addr_t)(scratch + 0x800u) };
+	struct stat64 st;
+	memset(&st, 0, sizeof(st));
+	err = sys_fstat64(p, &sa, &rres);
+	if (err == 0) {
+		err = copyin(sa.ub, &st, sizeof(st));
+	}
+	if (err != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size > max_bytes) {
+		struct close_args cl = { .fd = fd };
+		(void)sys_close(p, &cl, &rres);
+		return err != 0 ? err : EINVAL;
+	}
+	size_t total = (size_t)st.st_size;
+	uint8_t *buf = total > 0 ? kalloc_data(total, Z_WAITOK) : NULL;
+	if (total > 0 && buf == NULL) {
+		struct close_args cl = { .fd = fd };
+		(void)sys_close(p, &cl, &rres);
+		return ENOMEM;
+	}
+	size_t got = 0;
+	while (got < total) {
+		size_t want = total - got < 0x1f0u ? total - got : 0x1f0u;
+		struct read_args rd = { .fd = fd, .cbuf = (user_addr_t)(scratch + 0x200u), .nbyte = want };
+		user_ssize_t nread = 0;
+		err = read(p, &rd, &nread);
+		if (err != 0 || nread <= 0 || (size_t)nread > want) {
+			err = err != 0 ? err : EIO;
+			break;
+		}
+		err = copyin(rd.cbuf, buf + got, (size_t)nread);
+		if (err != 0) {
+			break;
+		}
+		got += (size_t)nread;
+	}
+	struct close_args cl = { .fd = fd };
+	(void)sys_close(p, &cl, &rres);
+	if (err != 0) {
+		if (buf != NULL) {
+			kfree_data(buf, total);
+		}
+		return err;
+	}
+	*out_buf = buf;
+	*out_len = total;
+	return 0;
+}
+
+static bool
+xnusu_k_boot_file_exists(proc_t p, uint64_t scratch, const char *path)
+{
+	size_t plen = strlen(path) + 1u;
+	if (plen > 0x1f0u || copyout(path, (user_addr_t)scratch, plen) != 0) {
+		return false;
+	}
+	int32_t fd = -1, rres = 0;
+	struct open_args op = { .path = (user_addr_t)scratch, .flags = O_RDONLY | O_NOFOLLOW, .mode = 0 };
+	int err = open(p, &op, &fd);
+	if (err == 0) {
+		struct close_args cl = { .fd = fd };
+		(void)sys_close(p, &cl, &rres);
+		return true;
+	}
+	return err != ENOENT;
+}
+
+static bool
+xnusu_k_decode_state_ok(const uint8_t *buf, size_t len, uint32_t *out_attempts, uint32_t *out_safe)
+{
+	if (buf == NULL || len != XNUSU_K_FILE_HDR_BYTES + XNUSU_K_STATE_REC_BYTES) {
+		return false;
+	}
+	if (xnusu_k_u32_le(buf) != XNUSU_K_FILE_MAGIC_STATE ||
+	    xnusu_k_u32_le(buf + 4) != XNUSU_K_FILE_VERSION ||
+	    xnusu_k_u32_le(buf + 8) != 1u ||
+	    xnusu_k_u32_le(buf + 12) != XNUSU_K_STATE_REC_BYTES) {
+		return false;
+	}
+	const uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	uint8_t digest[32];
+	xnusu_k_sha256(p, XNUSU_K_STATE_REC_BYTES, digest);
+	if (!xnusu_k_ct_eq(digest, buf + 16, 32)) {
+		return false;
+	}
+	if (xnusu_k_u32_le(p + 0) != XNUSU_K_FILE_MAGIC_STATE ||
+	    xnusu_k_u32_le(p + 4) != XNUSU_K_FILE_VERSION) {
+		return false;
+	}
+	*out_attempts = xnusu_k_u32_le(p + 8);
+	*out_safe = xnusu_k_u32_le(p + 12);
+	return true;
+}
+
+/* Preload persisted XnuSU policy/overlays/tweak filters before launchd exec so
+ * SpringBoard receives matching rules on its initial spawn (no boot-time SIGTERM). */
+int
+xnusu_boot_preload_from_disk(void *process, uint64_t scratch)
+{
+	if (!xnusu_is_enabled() || xnusu_k_boot_safe() || process == NULL || scratch == 0) {
+		return 0;
+	}
+	proc_t p = (proc_t)process;
+	if (xnusu_k_boot_file_exists(p, scratch, XNUSU_K_SAFE_FILE)) {
+		return 0;
+	}
+	uint8_t *sbuf = NULL, *abuf = NULL, *obuf = NULL, *tbuf = NULL;
+	size_t slen = 0, alen = 0, olen = 0, tlen = 0;
+	int err = xnusu_k_boot_read_file(p, scratch, XNUSU_K_STATE_FILE, 4096u, &sbuf, &slen);
+	if (err == 0) {
+		uint32_t attempts = 0, safe = 0;
+		bool ok = xnusu_k_decode_state_ok(sbuf, slen, &attempts, &safe);
+		kfree_data(sbuf, slen);
+		sbuf = NULL;
+		if (!ok || safe != 0u || attempts >= 2u) {
+			return 0;
+		}
+	} else if (err != ENOENT) {
+		return err;
+	}
+
+	err = xnusu_k_boot_read_file(p, scratch, XNUSU_K_ALLOW_FILE, XNUSU_K_MAX_PAYLOAD, &abuf, &alen);
+	if (err != 0) {
+		return err == ENOENT ? 0 : err;
+	}
+	xnusu_k_policy_t *tmp_pol = kalloc_data(sizeof(*tmp_pol), Z_WAITOK);
+	xnusu_k_overlays_t *tmp_ovl = kalloc_data(sizeof(*tmp_ovl), Z_WAITOK);
+	xnusu_k_tweaks_t *tmp_twk = kalloc_data(sizeof(*tmp_twk), Z_WAITOK);
+	if (tmp_pol == NULL || tmp_ovl == NULL || tmp_twk == NULL) {
+		if (tmp_pol) kfree_data(tmp_pol, sizeof(*tmp_pol));
+		if (tmp_ovl) kfree_data(tmp_ovl, sizeof(*tmp_ovl));
+		if (tmp_twk) kfree_data(tmp_twk, sizeof(*tmp_twk));
+		kfree_data(abuf, alen);
+		return ENOMEM;
+	}
+	memset(tmp_ovl, 0, sizeof(*tmp_ovl));
+	memset(tmp_twk, 0, sizeof(*tmp_twk));
+	uint16_t dec = xnusu_k_decode_allowlist(abuf, alen, tmp_pol);
+	kfree_data(abuf, alen);
+	if (dec != XNUSU_K_ERR_OK) {
+		goto out_err;
+	}
+
+	err = xnusu_k_boot_read_file(p, scratch, XNUSU_K_OVL_FILE, XNUSU_K_MAX_PAYLOAD, &obuf, &olen);
+	if (err == 0) {
+		dec = xnusu_k_decode_overlays(obuf, olen, tmp_ovl);
+		kfree_data(obuf, olen);
+		if (dec != XNUSU_K_ERR_OK) {
+			goto out_err;
+		}
+	} else if (err != ENOENT) {
+		goto out_err;
+	}
+
+	err = xnusu_k_boot_read_file(p, scratch, XNUSU_K_TWEAKS_FILE, XNUSU_K_MAX_PAYLOAD, &tbuf, &tlen);
+	if (err == 0) {
+		dec = xnusu_k_decode_tweaks(tbuf, tlen, tmp_twk);
+		kfree_data(tbuf, tlen);
+		if (dec != XNUSU_K_ERR_OK) {
+			goto out_err;
+		}
+	} else if (err != ENOENT) {
+		goto out_err;
+	}
+
+	uint64_t new_bloom = xnusu_k_ovl_bloom_build(tmp_ovl);
+	lck_rw_lock_exclusive(&g_xnusu_rw);
+	g_xnusu_policy = *tmp_pol;
+	g_xnusu_overlays = *tmp_ovl;
+	g_xnusu_tweaks = *tmp_twk;
+	__atomic_store_n(&g_xnusu_ovl_bloom, new_bloom, __ATOMIC_RELEASE);
+	g_xnusu_boot_preloaded = 1u;
+	lck_rw_done(&g_xnusu_rw);
+
+	printf("xnusu: preloaded boot policy rules=%u ovl=%u tweaks=%u\n",
+	    tmp_pol->rule_count, tmp_ovl->rule_count, tmp_twk->rule_count);
+	kfree_data(tmp_pol, sizeof(*tmp_pol));
+	kfree_data(tmp_ovl, sizeof(*tmp_ovl));
+	kfree_data(tmp_twk, sizeof(*tmp_twk));
+	return 0;
+
+out_err:
+	kfree_data(tmp_pol, sizeof(*tmp_pol));
+	kfree_data(tmp_ovl, sizeof(*tmp_ovl));
+	kfree_data(tmp_twk, sizeof(*tmp_twk));
+	return EINVAL;
+}
+
+static int
 xnusu_k_format_diag(char *buf, size_t cap)
 {
 	int n = snprintf(buf, cap,
-	    "en=%d safe=%u rules=%u tweaks=%u ovl=%u injects=%llu "
+	    "en=%d pre=%u safe=%u rules=%u tweaks=%u ovl=%u injects=%llu "
 	    "exec=%llu/%llu bnull=%llu sb_exec=%llu/%llu r=%u had=%u v=%u add=%u p=%s sid=%s "
 	    "amfi=%llu/%llu sb_amfi=%llu/%llu r=%u allow=%u err=%d in=0x%llx out=0x%llx p=%s sid=%s "
 	    "hdeny=%llu sb_hdeny=%llu hp=%s",
-	    xnusu_is_enabled() ? 1 : 0, g_xnusu_safe_active,
+	    xnusu_is_enabled() ? 1 : 0, g_xnusu_boot_preloaded, g_xnusu_safe_active,
 	    g_xnusu_policy.rule_count, g_xnusu_tweaks.rule_count, g_xnusu_overlays.rule_count,
 	    (unsigned long long)g_xnusu_injects,
 	    (unsigned long long)g_xnusu_diag.exec_calls, (unsigned long long)g_xnusu_diag.exec_hits,

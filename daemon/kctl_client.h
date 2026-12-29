@@ -28,6 +28,31 @@ int  xnusu_kctl_call(
     size_t resp_cap,
     size_t *out_resp_len);
 
+/* Chunked blob & RPC helpers over org.unixnu.xnusu (cmds 19..24). */
+int  xnusu_kctl_blob_put(
+    xnusu_kctl_t *c,
+    uint32_t transfer_id,
+    uint32_t direction,
+    const uint8_t *data,
+    size_t total_len);
+int  xnusu_kctl_blob_get(
+    xnusu_kctl_t *c,
+    uint32_t transfer_id,
+    uint32_t direction,
+    uint8_t **out_data,
+    size_t *out_len);
+int  xnusu_kctl_rpc_call(
+    xnusu_kctl_t *c,
+    uint32_t op,
+    uint32_t upload_tid,
+    const char *meta,
+    const uint8_t *req_data,
+    size_t req_len,
+    int timeout_ms,
+    xnusu_rpc_resp_hdr_t *out_resp,
+    uint8_t *resp_inline,
+    size_t resp_inline_cap);
+
 /* Atomic file I/O helpers (O_NOFOLLOW, 0600, fsync + rename). */
 int xnusu_fs_mkdir_p(const char *path, uint32_t mode);
 int xnusu_fs_read_file(const char *path, size_t max_bytes, uint8_t **out_buf, size_t *out_len);

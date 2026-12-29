@@ -26,6 +26,8 @@ CORE_SRCS = [
     ROOT / "core/module.c",
     ROOT / "core/recovery.c",
     ROOT / "core/config.c",
+    ROOT / "core/zip.c",
+    ROOT / "core/macho_info.c",
 ]
 OUT = ROOT / "out"
 PAGESIZE = 16384
@@ -117,6 +119,7 @@ def run_host_tests() -> None:
             "-I", str(INC),
             *map(str, CORE_SRCS),
             str(ROOT / "tests/test_xnusu_core.c"),
+            "-lz",
             "-o", str(test_bin),
         ], check=True)
         subprocess.run([str(test_bin)], check=True)
@@ -129,6 +132,7 @@ def run_host_tests() -> None:
             "-I", str(INC),
             *map(str, CORE_SRCS),
             str(ROOT / "tests/test_kernel_compat.c"),
+            "-lz",
             "-o", str(compat_bin),
         ], check=True)
         subprocess.run([str(compat_bin), str(ROOT / "kernel/xnusu_kernel.inc")], check=True)
@@ -151,8 +155,25 @@ def run_host_tests() -> None:
             *map(str, CORE_SRCS),
             str(ROOT / "daemon/kctl_client.c"),
         ]
-        subprocess.run([*common, str(ROOT / "daemon/xnusud.c"), "-o", str(host_daemon)], check=True)
-        subprocess.run([*common, str(ROOT / "cli/xnusu.c"), "-o", str(host_cli)], check=True)
+        objc_objs: list[Path] = []
+        for msrc in (ROOT / "daemon/app_scan.m", ROOT / "daemon/backup_diag.m"):
+            mobj = tdir / f"{msrc.stem}.o"
+            subprocess.run([
+                "clang", "-fobjc-arc", "-O1", "-g",
+                "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                "-Wall", "-Wextra", "-Werror",
+                "-I", str(INC), "-I", str(ROOT / "daemon"),
+                "-c", str(msrc), "-o", str(mobj),
+            ], check=True)
+            objc_objs.append(mobj)
+        subprocess.run([*common, str(ROOT / "daemon/mod_pkg.c"), *map(str, objc_objs), str(ROOT / "daemon/xnusud.c"), "-framework", "Foundation", "-lz", "-o", str(host_daemon)], check=True)
+        subprocess.run([*common, str(ROOT / "daemon/mod_pkg.c"), *map(str, objc_objs), str(ROOT / "cli/xnusu.c"), "-framework", "Foundation", "-lz", "-o", str(host_cli)], check=True)
+        host_action = tdir / "action"
+        subprocess.run([
+            "clang", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
+            str(ROOT / "examples/hello-module/action.c"),
+            "-o", str(host_action),
+        ], check=True)
         subprocess.run([
             "clang", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
             str(ROOT / "examples/hello-module/post-fs-data.c"),
@@ -171,6 +192,8 @@ def run_host_tests() -> None:
         )
         (mod / "post-fs-data").write_bytes(host_hook.read_bytes())
         (mod / "post-fs-data").chmod(0o755)
+        (mod / "action").write_bytes(host_action.read_bytes())
+        (mod / "action").chmod(0o755)
 
         cdh = "0123456789abcdef0123456789abcdef01234567"
         subprocess.run([
@@ -199,6 +222,23 @@ def run_host_tests() -> None:
         st_out2 = subprocess.check_output([str(host_cli), "--root", str(sroot), "safemode", "status"], text=True)
         assert "safe_mode=OFF" in st_out2, st_out2
 
+        # Verify module action hook, health JSON, backup/restore, and bugreport.zip end-to-end.
+        act_out = subprocess.check_output([str(host_cli), "--root", str(sroot), "module", "action", "hello-xnusu", "ping"], text=True)
+        assert "hello-xnusu: action" in act_out and "ping" in act_out, act_out
+        health_out = subprocess.check_output([str(host_cli), "--root", str(sroot), "module", "health"], text=True)
+        assert "pending_restart" in health_out, health_out
+        bak_path = tdir / "backup.json"
+        subprocess.run([str(host_cli), "--root", str(sroot), "backup", str(bak_path)], check=True)
+        bak_obj = json.loads(bak_path.read_text(encoding="utf-8"))
+        assert bak_obj["version"] == 1 and len(bak_obj["rules"]) == 1, bak_obj
+        subprocess.run([str(host_cli), "--root", str(sroot), "restore", str(bak_path)], check=True)
+        bug_path = tdir / "bugreport.zip"
+        subprocess.run([str(host_cli), "--root", str(sroot), "bugreport", str(bug_path)], check=True)
+        import zipfile
+        with zipfile.ZipFile(bug_path) as zf:
+            names = set(zf.namelist())
+            assert {"diag.txt", "summary.json", "mod-health.json", "backup.json"}.issubset(names), names
+
         # Verify module disable/remove markers work end-to-end.
         subprocess.run([str(host_cli), "--root", str(sroot), "module", "disable", "hello-xnusu"], check=True)
         mod_list = subprocess.check_output([str(host_cli), "--root", str(sroot), "module", "list"], text=True)
@@ -215,8 +255,12 @@ def build_ios_artifacts(pagesize: int) -> dict[str, object]:
     artifacts: dict[str, object] = {}
 
     def build_bin(name: str, src: Path, extra_srcs: list[Path], ident: str,
-                  ents: dict[str, object] | None) -> None:
+                  ents: dict[str, object] | None, extra_objs: list[Path] | None = None,
+                  extra_frameworks: list[str] | None = None) -> None:
         out = OUT / name
+        fw_flags: list[str] = []
+        for fw in (extra_frameworks or []):
+            fw_flags.extend(["-framework", fw])
         subprocess.run([
             "xcrun", "--sdk", "iphoneos", "clang",
             "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
@@ -224,7 +268,10 @@ def build_ios_artifacts(pagesize: int) -> dict[str, object]:
             "-I", str(INC),
             "-Wl,-segalign,0x4000",
             *map(str, extra_srcs),
+            *map(str, extra_objs or []),
             str(src),
+            *fw_flags,
+            "-lz",
             "-o", str(out),
         ], check=True)
         out.chmod(0o755)
@@ -232,13 +279,27 @@ def build_ios_artifacts(pagesize: int) -> dict[str, object]:
         artifacts[name] = {"size": out.stat().st_size, "sha256": sha256_file(out), "cdhash": cdh}
 
     shared = [*CORE_SRCS, ROOT / "daemon/kctl_client.c"]
-    build_bin("xnusud", ROOT / "daemon/xnusud.c", shared, "org.unixnu.xnusud", DAEMON_ENTS)
-    build_bin("xnusu", ROOT / "cli/xnusu.c", shared, "org.unixnu.xnusu.cli", DAEMON_ENTS)
+    daemon_shared = [*shared, ROOT / "daemon/mod_pkg.c"]
+    with tempfile.TemporaryDirectory() as otd:
+        ios_objc_objs: list[Path] = []
+        for msrc in (ROOT / "daemon/app_scan.m", ROOT / "daemon/backup_diag.m"):
+            mobj = Path(otd) / f"{msrc.stem}.o"
+            subprocess.run([
+                "xcrun", "--sdk", "iphoneos", "clang",
+                "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+                "-fobjc-arc", "-Os", "-Wall", "-Wextra", "-Werror",
+                "-I", str(INC), "-I", str(ROOT / "daemon"),
+                "-c", str(msrc), "-o", str(mobj),
+            ], check=True)
+            ios_objc_objs.append(mobj)
+        build_bin("xnusud", ROOT / "daemon/xnusud.c", daemon_shared, "org.unixnu.xnusud", DAEMON_ENTS, ios_objc_objs, ["Foundation"])
+        build_bin("xnusu", ROOT / "cli/xnusu.c", daemon_shared, "org.unixnu.xnusu.cli", DAEMON_ENTS, ios_objc_objs, ["Foundation"])
     build_bin("su", ROOT / "cli/su.c", shared, "org.unixnu.xnusu.su", None)
     build_bin("xnusu-live-probe", ROOT / "tests/live_probe.c", shared, "org.unixnu.xnusu.probe", None)
     build_bin("hello-post-fs-data", ROOT / "examples/hello-module/post-fs-data.c", [], "org.unixnu.xnusu.hello", None)
     build_bin("hello-service", ROOT / "examples/hello-module/service.c", [], "org.unixnu.xnusu.hello.svc", None)
     build_bin("hello-boot-completed", ROOT / "examples/hello-module/boot-completed.c", [], "org.unixnu.xnusu.hello.boot", None)
+    build_bin("hello-action", ROOT / "examples/hello-module/action.c", [], "org.unixnu.xnusu.hello.action", None)
 
     # Reuse UniXNU/scripts/ssh-debug/unixnu_sh.c so su -c and .sh hooks work under jb=0.
     unixnu_sh_src = ROOT.parent / "UniXNU/scripts/ssh-debug/unixnu_sh.c"

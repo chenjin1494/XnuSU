@@ -75,6 +75,7 @@ typedef struct {
     uint32_t version_code;
     char     author[XNUSU_MOD_AUTHOR_MAX];
     char     description[XNUSU_MOD_DESC_MAX];
+    char     update_json[XNUSU_PATH_MAX];
     uint32_t flags;
     uint8_t  disabled;
     uint8_t  remove_pending;
@@ -123,6 +124,30 @@ int32_t xnusu_mgr_upsert_rule(const xnusu_mgr_rule_t *rule, int32_t *out_errno);
 int32_t xnusu_mgr_delete_rule(uint32_t rule_id, int32_t *out_errno);
 int32_t xnusu_mgr_set_safe_mode(int32_t enable, uint32_t reason, int32_t *out_errno);
 int32_t xnusu_mgr_queue_mod_action(const char *module_id, uint32_t action, int32_t *out_errno);
+int32_t xnusu_mgr_install_zip(
+    const uint8_t *zip_data,
+    size_t zip_len,
+    char *out_json,
+    size_t out_json_cap,
+    int32_t *out_errno);
+int32_t xnusu_mgr_rpc_exec(
+    uint32_t op,
+    const char *meta,
+    const uint8_t *req_data,
+    size_t req_len,
+    int32_t timeout_ms,
+    char *out_inline,
+    size_t out_inline_cap,
+    uint32_t *out_dn_tid,
+    int32_t *out_exit_code,
+    int32_t *out_err_code,
+    int32_t *out_errno);
+int32_t xnusu_mgr_blob_download(
+    uint32_t transfer_id,
+    uint8_t **out_data,
+    size_t *out_len,
+    int32_t *out_errno);
+void xnusu_mgr_free_buf(uint8_t *ptr);
 
 #ifdef __cplusplus
 }

@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: MIT
  * xnusu - Native arm64e CLI for managing XnuSU allowlist, modules, overlays, and Safe Mode.
  */
+#include "../daemon/app_scan.h"
+#include "../daemon/backup_diag.h"
 #include "../daemon/kctl_client.h"
+#include "../daemon/mod_pkg.h"
 #include "xnusu/core.h"
 #include "xnusu/paths.h"
 
@@ -254,8 +257,47 @@ static int cmd_module(int argc, char **argv) {
         closedir(dp);
         return 0;
     }
-    if (argc < 2 || !xnusu_module_id_valid(argv[1])) {
-        fprintf(stderr, "Usage: xnusu module {list | enable <id> | disable <id> | remove <id>}\n");
+    if (strcmp(argv[0], "health") == 0) {
+        char hpath[PATH_MAX];
+        make_path(hpath, "var/run/mod-health.json");
+        uint8_t *hbuf = NULL;
+        size_t hlen = 0;
+        if (xnusu_fs_read_file(hpath, 65536, &hbuf, &hlen) != XNUSU_ERR_OK) {
+            puts("{\"pending_restart\":0,\"warnings\":[]}");
+            return 0;
+        }
+        fwrite(hbuf, 1, hlen, stdout);
+        putchar('\n');
+        free(hbuf);
+        return 0;
+    }
+    if (argc < 2) {
+        fprintf(stderr, "Usage: xnusu module {list | install <pkg.zip> | health | action <id> [args...] | enable <id> | disable <id> | remove <id>}\n");
+        return 1;
+    }
+    if (strcmp(argv[0], "install") == 0) {
+        uint8_t *zbuf = NULL;
+        size_t zlen = 0;
+        int rc = xnusu_fs_read_file(argv[1], XNUSU_MAX_ZIP_BYTES, &zbuf, &zlen);
+        if (rc != XNUSU_ERR_OK) {
+            fprintf(stderr, "xnusu: failed to read %s (rc=%d)\n", argv[1], rc);
+            return 1;
+        }
+        char mid[XNUSU_MOD_ID_MAX];
+        bool is_upg = false;
+        char msg[256];
+        rc = xnusu_mod_pkg_install_zip(g_root, zbuf, zlen, true, mid, &is_upg, msg, sizeof(msg));
+        free(zbuf);
+        if (rc != XNUSU_ERR_OK) {
+            fprintf(stderr, "xnusu: install failed: %s (rc=%d)\n", msg, rc);
+            return 1;
+        }
+        notify_daemon_reload();
+        printf("ok module=%s upgrade=%d msg=%s\n", mid, is_upg ? 1 : 0, msg);
+        return 0;
+    }
+    if (!xnusu_module_id_valid(argv[1])) {
+        fprintf(stderr, "Usage: xnusu module {list | install <pkg.zip> | health | action <id> [args...] | enable <id> | disable <id> | remove <id>}\n");
         return 1;
     }
     char mdir[PATH_MAX], flag[PATH_MAX];
@@ -264,6 +306,26 @@ static int cmd_module(int argc, char **argv) {
     if (lstat(mdir, &st) != 0 || !S_ISDIR(st.st_mode)) {
         fprintf(stderr, "xnusu: module %s not found\n", argv[1]);
         return 1;
+    }
+    if (strcmp(argv[0], "action") == 0) {
+        char ddir[PATH_MAX], env_mdir[PATH_MAX + 32], env_mid[XNUSU_MOD_ID_MAX + 32], env_mdata[PATH_MAX + 32], env_build[48];
+        snprintf(ddir, sizeof(ddir), "%s/moddata/%s", g_root, argv[1]);
+        (void)xnusu_fs_mkdir_p(ddir, 0700);
+        snprintf(env_mdir, sizeof(env_mdir), "XNUSU_MOD_DIR=%s", mdir);
+        snprintf(env_mid, sizeof(env_mid), "XNUSU_MOD_ID=%s", argv[1]);
+        snprintf(env_mdata, sizeof(env_mdata), "XNUSU_MOD_DATA_DIR=%s", ddir);
+        snprintf(env_build, sizeof(env_build), "XNUSU_OS_BUILD=24C101");
+        const char *extra_env[] = { env_mdir, env_mid, env_mdata, env_build, NULL };
+        char out_buf[4096];
+        int exit_code = -1;
+        int rc = xnusu_mod_pkg_run_hook_capture(
+            mdir, "action", argv[1], extra_env,
+            (argc > 2) ? (const char *const *)(argv + 2) : NULL,
+            (argc > 2) ? (argc - 2) : 0,
+            15, out_buf, sizeof(out_buf), &exit_code);
+        if (out_buf[0] != '\0') fputs(out_buf, stdout);
+        if (rc != XNUSU_ERR_OK) return 1;
+        return exit_code;
     }
     if (strcmp(argv[0], "disable") == 0) {
         snprintf(flag, sizeof(flag), "%s/disable", mdir);
@@ -531,10 +593,10 @@ static int cmd_kernel(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[0], "log") == 0) {
-        char *buf = (char *)calloc(1, XNUSU_LOG_RING_BYTES);
+        char *buf = (char *)calloc(1, XNUSU_LOG_RING_BYTES + 1u);
         if (!buf) { xnusu_kctl_close(&kc); return 1; }
         size_t rlen = 0;
-        rc = xnusu_kctl_call(&kc, XNUSU_CMD_GET_LOG, NULL, 0, NULL, (uint8_t *)buf, XNUSU_LOG_RING_BYTES - 1u, &rlen);
+        rc = xnusu_kctl_call(&kc, XNUSU_CMD_GET_LOG, NULL, 0, NULL, (uint8_t *)buf, XNUSU_LOG_RING_BYTES, &rlen);
         xnusu_kctl_close(&kc);
         if (rc != XNUSU_ERR_OK) {
             fprintf(stderr, "xnusu: GET_LOG failed (%d)\n", rc);
@@ -572,18 +634,129 @@ int main(int argc, char **argv) {
         i += 2;
     }
     if (i >= argc) {
-        fprintf(stderr, "Usage: %s [--root <dir>] {status | allow ... | module ... | overlay list | tweak list | kernel {allow|overlay|tweaks|inject|diag|log|sync} | safemode [on|off|status] | boot-done}\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--root <dir>] {status | allow ... | app list | module ... | overlay list | tweak list | kernel {allow|overlay|tweaks|inject|diag|log|sync} | safemode [on|off|status] | boot-done | respring | reboot | backup <out.json> | restore <in.json> | bugreport <out.zip>}\n", argv[0]);
         return 1;
     }
     const char *cmd = argv[i++];
     if (strcmp(cmd, "status") == 0) return cmd_status();
     if (strcmp(cmd, "allow") == 0) return cmd_allow(argc - i, argv + i);
+    if (strcmp(cmd, "app") == 0 && i < argc && strcmp(argv[i], "list") == 0) {
+        uint8_t *jbuf = NULL;
+        size_t jlen = 0;
+        if (xnusu_scan_apps_json(&jbuf, &jlen) != XNUSU_ERR_OK || !jbuf) {
+            fprintf(stderr, "xnusu: app list failed\n");
+            return 1;
+        }
+        fwrite(jbuf, 1, jlen, stdout);
+        putchar('\n');
+        free(jbuf);
+        return 0;
+    }
     if (strcmp(cmd, "module") == 0) return cmd_module(argc - i, argv + i);
     if (strcmp(cmd, "overlay") == 0 && i < argc && strcmp(argv[i], "list") == 0) return cmd_overlay_list();
     if (strcmp(cmd, "tweak") == 0 && i < argc && strcmp(argv[i], "list") == 0) return cmd_tweak_list();
     if (strcmp(cmd, "kernel") == 0) return cmd_kernel(argc - i, argv + i);
     if (strcmp(cmd, "safemode") == 0) return cmd_safemode(argc - i, argv + i);
     if (strcmp(cmd, "boot-done") == 0) return cmd_boot_done();
+    if (strcmp(cmd, "backup") == 0 && i < argc) {
+        xnusu_policy_table_t allow;
+        (void)load_allow(&allow);
+        uint8_t *jbuf = NULL;
+        size_t jlen = 0;
+        if (xnusu_export_backup_json(g_root, &allow, &jbuf, &jlen) != XNUSU_ERR_OK || !jbuf) {
+            fprintf(stderr, "xnusu: backup export failed\n");
+            return 1;
+        }
+        int wrc = xnusu_fs_write_atomic(argv[i], jbuf, jlen, 0600);
+        free(jbuf);
+        if (wrc != XNUSU_ERR_OK) {
+            fprintf(stderr, "xnusu: write %s failed (rc=%d)\n", argv[i], wrc);
+            return 1;
+        }
+        printf("ok backup=%s bytes=%zu\n", argv[i], jlen);
+        return 0;
+    }
+    if (strcmp(cmd, "restore") == 0 && i < argc) {
+        xnusu_policy_table_t allow;
+        (void)load_allow(&allow);
+        uint8_t *jbuf = NULL;
+        size_t jlen = 0;
+        if (xnusu_fs_read_file(argv[i], 512u * 1024u, &jbuf, &jlen) != XNUSU_ERR_OK || !jbuf) {
+            fprintf(stderr, "xnusu: read %s failed\n", argv[i]);
+            return 1;
+        }
+        bool changed = false;
+        char msg[256];
+        int rc = xnusu_import_backup_json(g_root, jbuf, jlen, &allow, &changed, msg, sizeof(msg));
+        free(jbuf);
+        if (rc != XNUSU_ERR_OK) {
+            fprintf(stderr, "xnusu: restore failed: %s\n", msg);
+            return 1;
+        }
+        if (changed) (void)save_and_sync_allow(&allow);
+        else notify_daemon_reload();
+        printf("ok %s\n", msg);
+        return 0;
+    }
+    if (strcmp(cmd, "bugreport") == 0 && i < argc) {
+        xnusu_policy_table_t allow;
+        xnusu_overlay_table_t ov;
+        xnusu_tweak_table_t tw;
+        (void)load_allow(&allow);
+        xnusu_overlay_init(&ov);
+        xnusu_tweak_init(&tw);
+        uint8_t *buf = NULL;
+        size_t len = 0;
+        char p[PATH_MAX];
+        make_path(p, "overlays.bin");
+        if (xnusu_fs_read_file(p, 256u * 1024u, &buf, &len) == XNUSU_ERR_OK) {
+            (void)xnusu_decode_overlays(buf, len, &ov);
+            free(buf);
+        }
+        buf = NULL; len = 0;
+        make_path(p, "tweaks.bin");
+        if (xnusu_fs_read_file(p, 256u * 1024u, &buf, &len) == XNUSU_ERR_OK) {
+            (void)xnusu_decode_tweaks(buf, len, &tw);
+            free(buf);
+        }
+        buf = NULL; len = 0;
+        make_path(p, "var/run/mod-health.json");
+        (void)xnusu_fs_read_file(p, 65536u, &buf, &len);
+        uint8_t *zbuf = NULL;
+        size_t zlen = 0;
+        int zrc = xnusu_build_bugreport_zip(g_root, &allow, &ov, &tw, (const char *)buf, len, &zbuf, &zlen);
+        free(buf);
+        if (zrc != XNUSU_ERR_OK || !zbuf) {
+            fprintf(stderr, "xnusu: bugreport failed (rc=%d)\n", zrc);
+            return 1;
+        }
+        int wrc = xnusu_fs_write_atomic(argv[i], zbuf, zlen, 0600);
+        free(zbuf);
+        if (wrc != XNUSU_ERR_OK) {
+            fprintf(stderr, "xnusu: write %s failed (rc=%d)\n", argv[i], wrc);
+            return 1;
+        }
+        printf("ok bugreport=%s bytes=%zu\n", argv[i], zlen);
+        return 0;
+    }
+    if (strcmp(cmd, "respring") == 0) {
+        int pid = -1;
+        int rc = xnusu_mod_pkg_respring(&pid);
+        if (rc != XNUSU_ERR_OK) {
+            fprintf(stderr, "xnusu: respring failed (rc=%d)\n", rc);
+            return 1;
+        }
+        printf("ok respring pid=%d\n", pid);
+        return 0;
+    }
+    if (strcmp(cmd, "reboot") == 0) {
+        int rc = xnusu_mod_pkg_reboot();
+        if (rc != XNUSU_ERR_OK) {
+            fprintf(stderr, "xnusu: reboot failed (rc=%d)\n", rc);
+            return 1;
+        }
+        return 0;
+    }
     fprintf(stderr, "xnusu: unknown command %s\n", cmd);
     return 1;
 }

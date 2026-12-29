@@ -34,6 +34,8 @@ C_SRCS = [
     XNUSU_ROOT / "core/module.c",
     XNUSU_ROOT / "core/recovery.c",
     XNUSU_ROOT / "core/config.c",
+    XNUSU_ROOT / "core/zip.c",
+    XNUSU_ROOT / "core/macho_info.c",
     XNUSU_ROOT / "daemon/kctl_client.c",
     MGR_DIR / "xnusu_mgr_bridge.c",
 ]
@@ -90,6 +92,9 @@ def build() -> dict[str, object]:
             "-framework", "SwiftUI",
             "-framework", "UIKit",
             "-framework", "Foundation",
+            "-framework", "UniformTypeIdentifiers",
+            "-framework", "WebKit",
+            "-lz",
             "-Xlinker", "-segalign", "-Xlinker", "0x4000",
             *map(str, SWIFT_SRCS),
             *map(str, objs),
