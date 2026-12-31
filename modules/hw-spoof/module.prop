@@ -1,0 +1,6 @@
+id=hw-spoof
+name=硬件伪装 (Hardware Spoof)
+version=1.0.0
+versionCode=1
+author=UniXNU
+description=基于 XnuSU 零注入内核层与 NativeMetal 协同，支持 8 款 Apple 机型预设与逐项硬件规格伪装（覆盖 HW-03/06/07/10/13..21/30/31）。

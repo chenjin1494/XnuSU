@@ -46,18 +46,33 @@
 #define XNUSU_K_FILE_MAGIC_OVL    0x58534F56u
 #define XNUSU_K_FILE_MAGIC_STATE  0x58535354u
 #define XNUSU_K_FILE_MAGIC_TWEAK  0x58535446u
+#define XNUSU_K_FILE_MAGIC_PORTS  0x58535048u
+#define XNUSU_K_FILE_MAGIC_HPROC  0x58534850u
+#define XNUSU_K_FILE_MAGIC_HSYS   0x58534853u
+#define XNUSU_K_FILE_MAGIC_HW     0x58534857u
+#define XNUSU_K_FILE_MAGIC_RH     0x58535248u
 #define XNUSU_K_FILE_VERSION      1u
 #define XNUSU_K_FILE_HDR_BYTES    48u
 #define XNUSU_K_STATE_REC_BYTES   40u
 #define XNUSU_K_ALLOW_FILE        XNUSU_K_ROOT "/allowlist.bin"
 #define XNUSU_K_OVL_FILE          XNUSU_K_ROOT "/overlays.bin"
 #define XNUSU_K_TWEAKS_FILE       XNUSU_K_ROOT "/tweaks.bin"
+#define XNUSU_K_PORTS_FILE        XNUSU_K_ROOT "/ports.bin"
+#define XNUSU_K_HPROCS_FILE       XNUSU_K_ROOT "/hideprocs.bin"
+#define XNUSU_K_HSYS_FILE         XNUSU_K_ROOT "/hidesysctl.bin"
+#define XNUSU_K_HW_FILE           XNUSU_K_ROOT "/hwspoof.bin"
+#define XNUSU_K_RH_FILE           XNUSU_K_ROOT "/roothide.bin"
 #define XNUSU_K_STATE_FILE        XNUSU_K_ROOT "/state.bin"
 
 enum {
 	XNUSU_K_MAX_RULES      = 64,
 	XNUSU_K_MAX_OVERLAYS   = 128,
 	XNUSU_K_MAX_TWEAKS     = 64,
+	XNUSU_K_MAX_PORTS      = 64,
+	XNUSU_K_MAX_HPROCS     = 64,
+	XNUSU_K_MAX_HSYS       = 64,
+	XNUSU_K_COMM_MAX       = 32,
+	XNUSU_K_SYSNAME_MAX    = 64,
 	XNUSU_K_MAX_K_FILTER   = 4,
 	XNUSU_K_K_FILTER_STR   = 64,
 	XNUSU_K_MAX_SESSIONS   = 64,
@@ -83,7 +98,21 @@ enum {
 	XNUSU_K_PROF_NO_SANDBOX   = (1u << 4),
 	XNUSU_K_PROF_PLATFORM_BIN = (1u << 5),
 	XNUSU_K_PROF_MANAGER      = (1u << 6),
-	XNUSU_K_PROF_ALL_MASK     = ((1u << 7) - 1u),
+	XNUSU_K_PROF_NET_EXEMPT   = (1u << 7),
+	XNUSU_K_PROF_ALL_MASK     = ((1u << 8) - 1u),
+};
+
+enum {
+	XNUSU_K_STEALTH_ALL         = 0,
+	XNUSU_K_STEALTH_THIRD_PARTY = 1,
+	XNUSU_K_STEALTH_RULE        = 2,
+	XNUSU_K_CTX_EXEMPT          = (1u << 0),
+	XNUSU_K_CTX_THIRD_PARTY     = (1u << 1),
+	XNUSU_K_PROTO_TCP           = 1u,
+	XNUSU_K_PROTO_UDP           = 2u,
+	XNUSU_K_PROTO_BOTH          = 3u,
+	XNUSU_K_ADDR_LOOPBACK       = 0u,
+	XNUSU_K_ADDR_ANY            = 1u,
 };
 
 enum {
@@ -117,6 +146,16 @@ enum {
 	XNUSU_K_CMD_RPC_FETCH         = 22,
 	XNUSU_K_CMD_BLOB_PUT_CHUNK    = 23,
 	XNUSU_K_CMD_BLOB_GET_CHUNK    = 24,
+	XNUSU_K_CMD_SET_PORTS         = 25,
+	XNUSU_K_CMD_GET_PORTS         = 26,
+	XNUSU_K_CMD_SET_HIDE_PROCS    = 27,
+	XNUSU_K_CMD_GET_HIDE_PROCS    = 28,
+	XNUSU_K_CMD_SET_HIDE_SYSCTL   = 29,
+	XNUSU_K_CMD_GET_HIDE_SYSCTL   = 30,
+	XNUSU_K_CMD_SET_HWSPOOF       = 31,
+	XNUSU_K_CMD_GET_HWSPOOF       = 32,
+	XNUSU_K_CMD_SET_ROOTHIDE      = 33,
+	XNUSU_K_CMD_GET_ROOTHIDE      = 34,
 };
 
 #define XNUSU_K_LOG_RING_BYTES    8192u
@@ -155,7 +194,108 @@ enum {
 	XNUSU_K_TWEAK_REC_BYTES = 12u + XNUSU_K_MOD_ID_MAX +
 	    XNUSU_K_MAX_K_FILTER * XNUSU_K_K_FILTER_STR +
 	    XNUSU_K_MAX_K_FILTER * XNUSU_K_K_FILTER_STR,
+	XNUSU_K_PORT_REC_BYTES  = 16u + XNUSU_K_MOD_ID_MAX,
+	XNUSU_K_HPROC_REC_BYTES = 12u + XNUSU_K_COMM_MAX + XNUSU_K_MOD_ID_MAX,
+	XNUSU_K_HSYS_REC_BYTES  = 8u + XNUSU_K_SYSNAME_MAX + XNUSU_K_MOD_ID_MAX,
+	XNUSU_K_HW_REC_BYTES    = 1688u,
 };
+
+enum {
+	XNUSU_K_HW_F_IDENTITY     = (1u << 0),
+	XNUSU_K_HW_F_CPU_MEM      = (1u << 1),
+	XNUSU_K_HW_F_CACHE        = (1u << 2),
+	XNUSU_K_HW_F_ISA          = (1u << 3),
+	XNUSU_K_HW_F_DARWIN_VER   = (1u << 4),
+	XNUSU_K_HW_F_IOKIT        = (1u << 5),
+	XNUSU_K_HW_F_STORAGE_TIER = (1u << 6),
+	XNUSU_K_HW_F_GPU_NAME     = (1u << 7),
+	XNUSU_K_HW_F_GPU_FAMILY   = (1u << 8),
+	XNUSU_K_HW_F_CLOCK_SYNC   = (1u << 9),
+	XNUSU_K_HW_F_ALL_MASK     = ((1u << 10) - 1u),
+};
+
+#define XNUSU_K_HW_MAX_GPU_APPS   16u
+#define XNUSU_K_HW_GPU_APP_MAX    64u
+#define XNUSU_K_ISA_ALL_MASK      ((1u << 11) - 1u)
+#define XNUSU_K_SYNTH_ISA_BASE    0x7f580001u
+#define XNUSU_K_SYNTH_ISA_COUNT   11u
+
+typedef struct {
+	uint8_t  enabled;
+	uint8_t  scope;
+	uint16_t reserved0;
+	uint32_t target_rule_id;
+	uint32_t flags;
+	uint32_t isa_mask;
+	uint64_t memsize;
+	uint32_t ncpu;
+	uint32_t p_cores;
+	uint32_t e_cores;
+	uint32_t cacheline;
+	uint32_t pagesize;
+	uint32_t l1i_bytes;
+	uint32_t l1d_bytes;
+	uint32_t l2_bytes;
+	uint32_t storage_tier_gb;
+	uint32_t gpu_family;
+	uint32_t gpu_family_app_count;
+	uint32_t generation;
+	char     preset_id[32];
+	char     hw_machine[32];
+	char     hw_model[32];
+	char     hw_platform[16];
+	char     osrelease[32];
+	char     osversion[32];
+	char     kern_version[192];
+	char     gpu_name[64];
+	char     gpu_product[64];
+	char     gpu_vendor[32];
+	char     module_id[XNUSU_K_MOD_ID_MAX];
+	char     gpu_family_apps[XNUSU_K_HW_MAX_GPU_APPS][XNUSU_K_HW_GPU_APP_MAX];
+} xnusu_k_hw_spoof_t;
+
+typedef struct {
+	uint32_t version;
+	uint32_t flags;
+	uint32_t max_apple_family;
+	uint32_t reserved;
+	char     gpu_name[64];
+	char     gpu_product[64];
+	char     gpu_vendor[32];
+} xnusu_k_gpu_profile_t;
+
+enum {
+	XNUSU_K_RH_F_HIDE_PATHS    = (1u << 0),
+	XNUSU_K_RH_F_HIDE_MOUNTS   = (1u << 1),
+	XNUSU_K_RH_F_SSV_SNAPSHOT  = (1u << 2),
+	XNUSU_K_RH_F_CLEAN_ENVIRON = (1u << 3),
+	XNUSU_K_RH_F_LS_GUARD      = (1u << 4),
+	XNUSU_K_RH_F_HIDE_HOSTS    = (1u << 5),
+	XNUSU_K_RH_F_STRICT_PROC   = (1u << 6),
+	XNUSU_K_RH_F_ALL_MASK      = ((1u << 7) - 1u),
+	XNUSU_K_RH_APPMODE_ALL     = 0u,
+	XNUSU_K_RH_APPMODE_DENY    = 1u,
+	XNUSU_K_RH_MAX_APPS        = 32u,
+	XNUSU_K_RH_APP_MAX         = 64u,
+	XNUSU_K_RH_MAX_PATHS       = 32u,
+	XNUSU_K_RH_PATH_MAX        = 128u,
+	XNUSU_K_RH_SSV_MAX         = 128u,
+	XNUSU_K_RH_REC_BYTES       = 6352u,
+};
+
+typedef struct {
+	uint8_t  enabled;
+	uint8_t  app_mode;
+	uint8_t  app_count;
+	uint8_t  custom_path_count;
+	uint32_t flags;
+	uint32_t generation;
+	uint32_t reserved;
+	char     ssv_snapshot_from[XNUSU_K_RH_SSV_MAX];
+	char     module_id[XNUSU_K_MOD_ID_MAX];
+	char     app_list[XNUSU_K_RH_MAX_APPS][XNUSU_K_RH_APP_MAX];
+	char     custom_paths[XNUSU_K_RH_MAX_PATHS][XNUSU_K_RH_PATH_MAX];
+} xnusu_k_roothide_t;
 
 typedef struct {
 	uint32_t rule_id;
@@ -236,6 +376,57 @@ typedef struct {
 	uint32_t generation;
 	xnusu_k_tweak_rule_t rules[XNUSU_K_MAX_TWEAKS];
 } xnusu_k_tweaks_t;
+
+typedef struct {
+	uint8_t  enabled;
+	uint8_t  proto;
+	uint8_t  addr_scope;
+	uint8_t  scope;
+	uint16_t port_start;
+	uint16_t port_end;
+	uint32_t target_rule_id;
+	uint32_t reserved;
+	char     module_id[XNUSU_K_MOD_ID_MAX];
+} xnusu_k_port_rule_t;
+
+typedef struct {
+	uint32_t rule_count;
+	uint32_t generation;
+	xnusu_k_port_rule_t rules[XNUSU_K_MAX_PORTS];
+} xnusu_k_ports_t;
+
+typedef struct {
+	uint8_t  enabled;
+	uint8_t  match_pid;
+	uint8_t  scope;
+	uint8_t  reserved;
+	uint32_t pid;
+	uint32_t target_rule_id;
+	char     comm[XNUSU_K_COMM_MAX];
+	char     module_id[XNUSU_K_MOD_ID_MAX];
+} xnusu_k_hproc_rule_t;
+
+typedef struct {
+	uint32_t rule_count;
+	uint32_t generation;
+	xnusu_k_hproc_rule_t rules[XNUSU_K_MAX_HPROCS];
+} xnusu_k_hprocs_t;
+
+typedef struct {
+	uint8_t  enabled;
+	uint8_t  is_prefix;
+	uint8_t  scope;
+	uint8_t  reserved;
+	uint32_t target_rule_id;
+	char     name[XNUSU_K_SYSNAME_MAX];
+	char     module_id[XNUSU_K_MOD_ID_MAX];
+} xnusu_k_hsys_rule_t;
+
+typedef struct {
+	uint32_t rule_count;
+	uint32_t generation;
+	xnusu_k_hsys_rule_t rules[XNUSU_K_MAX_HSYS];
+} xnusu_k_hsys_t;
 
 typedef struct {
 	uint32_t proto_version;
@@ -429,9 +620,38 @@ void xnusu_proc_exit(proc_t p);
 bool xnusu_exec_should_insert_loader(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path, char out_loader[XNUSU_K_PATH_MAX]);
 bool xnusu_proc_allows_dyld_insert(proc_t p);
 bool xnusu_vfs_rewrite_pnbuf(struct nameidata *ndp, vfs_context_t ctx, proc_t p);
+int  xnusu_vfs_rewrite_pnbuf_err(struct nameidata *ndp, vfs_context_t ctx, proc_t p);
 bool xnusu_mac_allow_capability(proc_t p, uint32_t cap_flag);
 void xnusu_note_exec_insert(const char *exec_path, bool had_insert, bool vnode_ok, bool added);
 void xnusu_note_amfi_result(proc_t p, int error, uint64_t in_flags, uint64_t out_flags, bool allow);
+uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);
+bool xnusu_net_should_hide_port(proc_t p, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);
+bool xnusu_net_should_hide_inpcb(uint32_t ctx_flags, uint32_t rule_id, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);
+bool xnusu_proc_should_hide(uint32_t ctx_flags, uint32_t rule_id, proc_t target);
+bool xnusu_sysctl_name_hidden(uint32_t ctx_flags, uint32_t rule_id, const char *name);
+bool xnusu_proc_is_platform_binary(proc_t p);
+bool xnusu_hw_isa_synthetic_oid(uint32_t ctx_flags, uint32_t rule_id, const char *name, int *out_oid, size_t *out_len);
+int  xnusu_hw_sysctl_override(uint32_t ctx_flags, uint32_t rule_id, const int *mib, u_int miblen, const char *fullname, uint32_t oid_kind, struct sysctl_req *req, bool *handled);
+bool xnusu_hw_iokit_enabled(void);
+bool xnusu_hw_iokit_sanitize_prop(proc_t p, const char *prop_name, const char *orig_val, size_t orig_len, char *out_buf, size_t out_cap, size_t *out_len);
+bool xnusu_hw_statfs_enabled(void);
+void xnusu_hw_statfs_override(proc_t p, struct vfsstatfs *sfsp);
+void xnusu_hw_statfs64_override(proc_t p, struct statfs64 *sfsp);
+bool xnusu_hw_pid_should_trap_clock(int pid);
+void xnusu_hw_note_clock_trap(void);
+void xnusu_hw_clock_on_exec(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path);
+extern void xnusu_arm64_apply_cntkctl(bool want_trap);
+bool xnusu_rh_statfs_enabled(void);
+bool xnusu_rh_should_hide_mount(proc_t p, const struct vfsstatfs *sp);
+void xnusu_rh_statfs_override(proc_t p, struct vfsstatfs *sfsp);
+void xnusu_rh_statfs64_override(proc_t p, struct statfs64 *sfsp);
+void xnusu_rh_on_exec(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path);
+void xnusu_rh_sanitize_exec_env(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path,
+    char *env_start, char *strendp, size_t *out_freed_bytes, int *out_removed_cnt);
+bool xnusu_rh_mask_platform_binary_dynamic(proc_t p);
+bool xnusu_rh_mask_platform_binary_fast(proc_t p);
+bool xnusu_rh_strict_proc_deny(proc_t p);
+extern boolean_t task_get_platform_binary(task_t task);
 
 static struct {
 	uint64_t exec_calls;
@@ -470,6 +690,8 @@ xnusu_k_is_sb_hint(const char *path, const char *sid)
 
 static LCK_GRP_DECLARE(g_xnusu_lck_grp, "xnusu");
 static LCK_RW_DECLARE(g_xnusu_rw, &g_xnusu_lck_grp);
+/* Leaf lock: NEVER acquire g_xnusu_rw, proc_list_lock, pcb locks, VFS, or allocate while holding it. */
+static LCK_RW_DECLARE(g_xnusu_stealth_rw, &g_xnusu_lck_grp);
 
 static kern_ctl_ref g_xnusu_ctl = NULL;
 static uint32_t g_xnusu_ctl_id = 0;
@@ -479,6 +701,33 @@ static int g_xnusu_boot_safe = -1;
 static xnusu_k_policy_t   g_xnusu_policy;
 static xnusu_k_overlays_t g_xnusu_overlays;
 static xnusu_k_tweaks_t   g_xnusu_tweaks;
+static xnusu_k_ports_t    g_xnusu_ports;
+static xnusu_k_hprocs_t   g_xnusu_hprocs;
+static xnusu_k_hsys_t     g_xnusu_hsys;
+static xnusu_k_hw_spoof_t g_xnusu_hw_cfg;
+static xnusu_k_roothide_t g_xnusu_rh_cfg;
+static uint32_t g_xnusu_stealth_safe = 0;
+static uint32_t g_xnusu_port_count = 0;
+static uint32_t g_xnusu_hproc_count = 0;
+static uint32_t g_xnusu_hsys_count = 0;
+static uint32_t g_xnusu_hw_enabled = 0;
+static uint32_t g_xnusu_hw_flags_fast = 0;
+static uint32_t g_xnusu_rh_enabled = 0;
+static uint32_t g_xnusu_rh_flags_fast = 0;
+static uint32_t g_xnusu_rh_cpath_count = 0;
+static uint64_t g_xnusu_port_hits = 0;
+static uint64_t g_xnusu_hproc_hits = 0;
+static uint64_t g_xnusu_hsys_hits = 0;
+static uint64_t g_xnusu_hw_hits = 0;
+static uint64_t g_xnusu_clk_traps = 0;
+static uint64_t g_xnusu_rh_path_hits = 0;
+static uint64_t g_xnusu_rh_mnt_hits = 0;
+static uint64_t g_xnusu_rh_env_hits = 0;
+static uint64_t g_xnusu_rh_ls_hits = 0;
+#define XNUSU_K_CLK_PID_MAX 100000u
+#define XNUSU_K_CLK_WORDS   ((XNUSU_K_CLK_PID_MAX + 63u) / 64u)
+static uint64_t g_xnusu_clk_trap_bits[XNUSU_K_CLK_WORDS];
+static uint64_t g_xnusu_rh_ls_bits[XNUSU_K_CLK_WORDS];
 static xnusu_k_session_t  g_xnusu_sessions[XNUSU_K_MAX_SESSIONS];
 static int32_t  g_xnusu_active_sessions = 0;
 static uint64_t g_xnusu_next_seq = 1;
@@ -748,11 +997,20 @@ static uint32_t xnusu_k_u32_le(const uint8_t *p)
 {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
+static uint64_t xnusu_k_u64_le(const uint8_t *p)
+{
+	return (uint64_t)xnusu_k_u32_le(p) | ((uint64_t)xnusu_k_u32_le(p + 4) << 32);
+}
 static void xnusu_k_put_u16_le(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v & 0xffu); p[1] = (uint8_t)(v >> 8); }
 static void xnusu_k_put_u32_le(uint8_t *p, uint32_t v)
 {
 	p[0] = (uint8_t)(v & 0xffu); p[1] = (uint8_t)((v >> 8) & 0xffu);
 	p[2] = (uint8_t)((v >> 16) & 0xffu); p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+static void xnusu_k_put_u64_le(uint8_t *p, uint64_t v)
+{
+	xnusu_k_put_u32_le(p, (uint32_t)(v & 0xffffffffu));
+	xnusu_k_put_u32_le(p + 4, (uint32_t)(v >> 32));
 }
 
 static bool
@@ -767,6 +1025,53 @@ xnusu_k_is_hidden(const char *path)
 {
 	return path != NULL && path[0] == '/' &&
 	    (xnusu_k_starts_prefix(path, XNUSU_K_ROOT) || xnusu_k_starts_prefix(path, XNUSU_K_ROOT_SHORT));
+}
+
+static bool xnusu_k_mod_id_ok(const char *id);
+
+static bool
+xnusu_k_rel_path_safe(const char *rel)
+{
+	if (rel == NULL) {
+		return false;
+	}
+	if (strnstr(rel, "//", XNUSU_K_PATH_MAX) != NULL ||
+	    strnstr(rel, "/../", XNUSU_K_PATH_MAX) != NULL ||
+	    strnstr(rel, "/./", XNUSU_K_PATH_MAX) != NULL) {
+		return false;
+	}
+	size_t rlen = strnlen(rel, XNUSU_K_PATH_MAX);
+	if (rlen >= XNUSU_K_PATH_MAX ||
+	    (rlen >= 3 && strcmp(rel + rlen - 3, "/..") == 0) ||
+	    (rlen >= 2 && strcmp(rel + rlen - 2, "/.") == 0)) {
+		return false;
+	}
+	return true;
+}
+
+static bool
+xnusu_k_moddata_config_path(const char *rel)
+{
+	/* Strictly allow read-only /moddata/<valid-mod-id>/config.json (no nesting). */
+	if (strncmp(rel, "/moddata/", 9) != 0) {
+		return false;
+	}
+	const char *id_start = rel + 9;
+	const char *slash = strchr(id_start, '/');
+	if (slash == NULL || slash == id_start) {
+		return false;
+	}
+	if (strcmp(slash, "/config.json") != 0) {
+		return false;
+	}
+	size_t idlen = (size_t)(slash - id_start);
+	if (idlen == 0 || idlen >= XNUSU_K_MOD_ID_MAX) {
+		return false;
+	}
+	char mod_id[XNUSU_K_MOD_ID_MAX];
+	memcpy(mod_id, id_start, idlen);
+	mod_id[idlen] = '\0';
+	return xnusu_k_mod_id_ok(mod_id);
 }
 
 static bool
@@ -784,22 +1089,15 @@ xnusu_k_tweak_allow_hidden_path(const char *path)
 		return false;
 	}
 	/* Reject traversal or empty segments (allow optional single trailing slash on /modules). */
-	if (strnstr(rel, "//", XNUSU_K_PATH_MAX) != NULL ||
-	    strnstr(rel, "/../", XNUSU_K_PATH_MAX) != NULL ||
-	    strnstr(rel, "/./", XNUSU_K_PATH_MAX) != NULL) {
-		return false;
-	}
-	size_t rlen = strnlen(rel, XNUSU_K_PATH_MAX);
-	if (rlen >= XNUSU_K_PATH_MAX ||
-	    (rlen >= 3 && strcmp(rel + rlen - 3, "/..") == 0) ||
-	    (rlen >= 2 && strcmp(rel + rlen - 2, "/.") == 0)) {
+	if (!xnusu_k_rel_path_safe(rel)) {
 		return false;
 	}
 	if (strcmp(rel, "/.safe_mode") == 0 ||
 	    strcmp(rel, "/usr/lib/XnuSULoader.dylib") == 0 ||
 	    strcmp(rel, "/modules") == 0 ||
 	    strcmp(rel, "/modules/") == 0 ||
-	    strncmp(rel, "/modules/", 9) == 0) {
+	    strncmp(rel, "/modules/", 9) == 0 ||
+	    xnusu_k_moddata_config_path(rel)) {
 		return true;
 	}
 	return false;
@@ -818,6 +1116,9 @@ xnusu_k_manager_allow_hidden_path(const char *path)
 	    (path[XNUSU_K_ROOT_SHORT_LEN] == '\0' || path[XNUSU_K_ROOT_SHORT_LEN] == '/')) {
 		rel = path + XNUSU_K_ROOT_SHORT_LEN;
 	} else {
+		return false;
+	}
+	if (!xnusu_k_rel_path_safe(rel)) {
 		return false;
 	}
 	return rel[0] == '\0' || strcmp(rel, "/") == 0 ||
@@ -1067,11 +1368,102 @@ xnusu_k_sess_clear_locked(xnusu_k_session_t *s)
 	}
 }
 
+static void
+xnusu_hw_clock_mark_pid(int pid, bool enable)
+{
+	if (pid <= 1 || (uint32_t)pid >= XNUSU_K_CLK_PID_MAX) {
+		return;
+	}
+	uint32_t idx = (uint32_t)pid >> 6;
+	uint64_t bit = 1ULL << ((uint32_t)pid & 63u);
+	if (enable) {
+		__atomic_fetch_or(&g_xnusu_clk_trap_bits[idx], bit, __ATOMIC_RELEASE);
+	} else {
+		__atomic_fetch_and(&g_xnusu_clk_trap_bits[idx], ~bit, __ATOMIC_RELEASE);
+	}
+}
+
+bool
+xnusu_hw_pid_should_trap_clock(int pid)
+{
+	if (__atomic_load_n(&g_xnusu_hw_enabled, __ATOMIC_RELAXED) == 0 ||
+	    (__atomic_load_n(&g_xnusu_hw_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_HW_F_CLOCK_SYNC) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0) {
+		return false;
+	}
+	if (pid <= 1 || (uint32_t)pid >= XNUSU_K_CLK_PID_MAX) {
+		return false;
+	}
+	uint64_t word = __atomic_load_n(&g_xnusu_clk_trap_bits[(uint32_t)pid >> 6], __ATOMIC_RELAXED);
+	return ((word >> ((uint32_t)pid & 63u)) & 1ULL) != 0ULL;
+}
+
+void
+xnusu_hw_note_clock_trap(void)
+{
+	__atomic_fetch_add(&g_xnusu_clk_traps, 1, __ATOMIC_RELAXED);
+}
+
+static bool xnusu_k_stealth_scope_ok(uint8_t scope, uint32_t target_rule_id, uint32_t ctx_flags, uint32_t rule_id);
+
+void
+xnusu_hw_clock_on_exec(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path)
+{
+#pragma unused(arch_offset)
+	if (!xnusu_is_enabled() || p == NULL) {
+		return;
+	}
+	int pid = proc_pid(p);
+	if (pid <= 1 || (uint32_t)pid >= XNUSU_K_CLK_PID_MAX) {
+		return;
+	}
+	/* Always clear stale bit for this PID before re-evaluating the new image. */
+	xnusu_hw_clock_mark_pid(pid, false);
+
+	uint32_t rid = 0;
+	uint32_t ctx = xnusu_stealth_caller_ctx(p, &rid);
+	if ((ctx & XNUSU_K_CTX_EXEMPT) != 0) {
+		xnusu_arm64_apply_cntkctl(false);
+		return;
+	}
+	/* Supplement third-party detection with exec_path during exec (before cs_blob may be cached). */
+	if ((ctx & XNUSU_K_CTX_THIRD_PARTY) == 0 && exec_path != NULL &&
+	    (xnusu_k_starts_prefix(exec_path, "/private/var/containers/Bundle/Application/") ||
+	     xnusu_k_starts_prefix(exec_path, "/var/containers/Bundle/Application/"))) {
+		ctx |= XNUSU_K_CTX_THIRD_PARTY;
+	}
+	(void)vp;
+	bool want = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	const xnusu_k_hw_spoof_t *c = &g_xnusu_hw_cfg;
+	if (c->enabled && xnusu_k_stealth_scope_ok(c->scope, c->target_rule_id, ctx, rid)) {
+		/* Mark bitmap whenever caller is in hw-spoof scope so toggling CLOCK_SYNC applies live. */
+		want = true;
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+
+	if (want) {
+		xnusu_hw_clock_mark_pid(pid, true);
+	}
+	xnusu_arm64_apply_cntkctl(xnusu_hw_pid_should_trap_clock(pid));
+}
+
 void
 xnusu_proc_exit(proc_t p)
 {
-	if (!xnusu_is_enabled() || p == NULL ||
-	    __atomic_load_n(&g_xnusu_active_sessions, __ATOMIC_RELAXED) <= 0) {
+	if (!xnusu_is_enabled() || p == NULL) {
+		return;
+	}
+	xnusu_hw_clock_mark_pid(proc_pid(p), false);
+	{
+		int xpid = proc_pid(p);
+		if (xpid > 0 && (uint32_t)xpid < XNUSU_K_CLK_PID_MAX) {
+			uint32_t w = (uint32_t)xpid >> 6;
+			uint64_t m = 1ULL << ((uint32_t)xpid & 63u);
+			__atomic_fetch_and(&g_xnusu_rh_ls_bits[w], ~m, __ATOMIC_RELEASE);
+		}
+	}
+	if (__atomic_load_n(&g_xnusu_active_sessions, __ATOMIC_RELAXED) <= 0) {
 		return;
 	}
 	uint32_t pid = (uint32_t)proc_pid(p);
@@ -1394,43 +1786,57 @@ xnusu_k_overlay_lookup_locked(const char *vpath, uint32_t rule_id, uint32_t prof
 	return xnusu_k_canon_abs(out_real);
 }
 
-/* Returns true when caller must immediately fail namei() with ENOENT. */
-bool
-xnusu_vfs_rewrite_pnbuf(struct nameidata *ndp, vfs_context_t ctx, proc_t p)
+/* Returns errno (0 = allow, ENOENT = hidden, EACCES = hosts blocked) for namei(). */
+static int xnusu_k_rh_check_vfs_path(const char *path, proc_t p);
+
+int
+xnusu_vfs_rewrite_pnbuf_err(struct nameidata *ndp, vfs_context_t ctx, proc_t p)
 {
 	if (!xnusu_is_enabled() || ndp == NULL) {
-		return false;
+		return 0;
 	}
 	struct componentname *cnp = &ndp->ni_cnd;
 	char *buf = cnp->cn_pnbuf;
 	if (buf == NULL || buf[0] != '/') {
-		return false;
+		return 0;
 	}
 	bool hidden = xnusu_k_is_hidden(buf);
 	if (hidden && ctx != NULL && vfs_context_proc(ctx) == kernproc) {
-		return false;
+		return 0;
 	}
 	if (!hidden) {
+		if (__atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED) != 0 &&
+		    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) == 0 &&
+		    (__atomic_load_n(&g_xnusu_rh_flags_fast, __ATOMIC_RELAXED) &
+		        (XNUSU_K_RH_F_HIDE_PATHS | XNUSU_K_RH_F_HIDE_HOSTS)) != 0) {
+			proc_t rp = (p != NULL) ? p : (ctx != NULL ? vfs_context_proc(ctx) : NULL);
+			if (rp != NULL && rp != kernproc) {
+				int rerr = xnusu_k_rh_check_vfs_path(buf, rp);
+				if (rerr != 0) {
+					return rerr;
+				}
+			}
+		}
 		if (__atomic_load_n(&g_xnusu_overlays.rule_count, __ATOMIC_RELAXED) == 0) {
-			return false;
+			return 0;
 		}
 		uint64_t bloom = __atomic_load_n(&g_xnusu_ovl_bloom, __ATOMIC_RELAXED);
 		if ((bloom & xnusu_k_ovl_bloom_bit(buf)) == 0) {
-			return false;
+			return 0;
 		}
 	}
 	if (p == NULL && ctx != NULL) {
 		p = vfs_context_proc(ctx);
 	}
 	if (p == NULL) {
-		return hidden;
+		return hidden ? ENOENT : 0;
 	}
 	xnusu_k_caller_t caller;
 	xnusu_k_fill_caller(p, NULL, &caller);
 
 	char *dst = kalloc_data(XNUSU_K_PATH_MAX, Z_NOWAIT);
 	if (dst == NULL) {
-		return hidden; /* Fail closed for stealth paths under memory pressure. */
+		return hidden ? ENOENT : 0; /* Fail closed for stealth paths under memory pressure. */
 	}
 	bool deny = false;
 	bool rewrite = false;
@@ -1481,7 +1887,13 @@ xnusu_vfs_rewrite_pnbuf(struct nameidata *ndp, vfs_context_t ctx, proc_t p)
 		}
 	}
 	kfree_data(dst, XNUSU_K_PATH_MAX);
-	return deny;
+	return deny ? ENOENT : 0;
+}
+
+bool
+xnusu_vfs_rewrite_pnbuf(struct nameidata *ndp, vfs_context_t ctx, proc_t p)
+{
+	return xnusu_vfs_rewrite_pnbuf_err(ndp, ctx, p) != 0;
 }
 
 static uint16_t
@@ -1528,7 +1940,8 @@ xnusu_k_decode_allowlist(const uint8_t *buf, size_t len, xnusu_k_policy_t *out)
 		r->team_id[XNUSU_K_TEAM_MAX - 1] = '\0';
 		r->note[XNUSU_K_NOTE_MAX - 1] = '\0';
 		if (r->rule_id == 0 || (r->profile & ~XNUSU_K_PROF_ALL_MASK) != 0 ||
-		    r->match_mode > XNUSU_K_MATCH_TEAM_ID || !xnusu_k_rule_path_valid(r->exec_path, r->match_mode)) {
+		    r->match_mode > XNUSU_K_MATCH_TEAM_ID || !xnusu_k_rule_path_valid(r->exec_path, r->match_mode) ||
+		    ((r->profile & XNUSU_K_PROF_PLATFORM_BIN) != 0 && r->match_mode != XNUSU_K_MATCH_CDHASH)) {
 			return XNUSU_K_ERR_INVALID;
 		}
 	}
@@ -1768,6 +2181,1748 @@ xnusu_k_encode_tweaks_locked(uint8_t **out_buf, size_t *out_len)
 	*out_buf = buf;
 	*out_len = need;
 	return XNUSU_K_ERR_OK;
+}
+
+static bool
+xnusu_k_opt_mod_id_ok(const char *id)
+{
+	return id != NULL && (id[0] == '\0' || xnusu_k_mod_id_ok(id));
+}
+
+static bool
+xnusu_k_sysname_ok(const char *name)
+{
+	if (name == NULL || name[0] == '\0') {
+		return false;
+	}
+	size_t len = strnlen(name, XNUSU_K_SYSNAME_MAX);
+	if (len == 0 || len >= XNUSU_K_SYSNAME_MAX || name[0] == '.' || name[len - 1] == '.') {
+		return false;
+	}
+	bool prev_dot = false;
+	for (size_t i = 0; i < len; i++) {
+		char c = name[i];
+		if (c == '.') {
+			if (prev_dot) {
+				return false;
+			}
+			prev_dot = true;
+			continue;
+		}
+		prev_dot = false;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		    (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool
+xnusu_k_stealth_scope_ok(uint8_t scope, uint32_t target_rule_id, uint32_t ctx_flags, uint32_t rule_id)
+{
+	if (scope == XNUSU_K_STEALTH_ALL) {
+		return true;
+	}
+	if (scope == XNUSU_K_STEALTH_THIRD_PARTY) {
+		return (ctx_flags & XNUSU_K_CTX_THIRD_PARTY) != 0;
+	}
+	if (scope == XNUSU_K_STEALTH_RULE) {
+		return target_rule_id != 0 && rule_id == target_rule_id;
+	}
+	return false;
+}
+
+static bool
+xnusu_k_is_loopback(bool is_v6, const void *addr)
+{
+	if (addr == NULL) {
+		return false;
+	}
+	const uint8_t *b = (const uint8_t *)addr;
+	if (!is_v6) {
+		return b[0] == 127u;
+	}
+	static const uint8_t kLoop6[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+	if (memcmp(b, kLoop6, 16) == 0) {
+		return true;
+	}
+	static const uint8_t kV4Map[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+	return memcmp(b, kV4Map, 12) == 0 && b[12] == 127u;
+}
+
+/* Must be called OUTSIDE proc_list_lock, pcbinfo->ipi_lock, socket_lock, and sysctl_geometry_lock. */
+uint32_t
+xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id)
+{
+	if (out_rule_id != NULL) {
+		*out_rule_id = 0;
+	}
+	if (!xnusu_is_enabled() || p == NULL || p == kernproc) {
+		return XNUSU_K_CTX_EXEMPT;
+	}
+	if (__atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0 || xnusu_k_boot_safe()) {
+		return XNUSU_K_CTX_EXEMPT;
+	}
+	xnusu_k_caller_t caller;
+	xnusu_k_fill_caller(p, NULL, &caller);
+	if (caller.uid == 0) {
+		return XNUSU_K_CTX_EXEMPT;
+	}
+	uint32_t flags = 0;
+	if (strncmp(caller.exec_path, XNUSU_K_CONTAINER_PRE, XNUSU_K_CONTAINER_PRE_LEN) == 0) {
+		flags |= XNUSU_K_CTX_THIRD_PARTY;
+	}
+	lck_rw_lock_shared(&g_xnusu_rw);
+	xnusu_k_session_t *sess = xnusu_k_sess_find_locked(caller.pid, caller.pidversion);
+	const xnusu_k_allow_rule_t *rule = xnusu_k_match_locked(&caller);
+	uint32_t eff_rid = sess ? sess->rule_id : (rule ? rule->rule_id : 0u);
+	uint32_t eff_prof = sess ? sess->granted_profile : (rule ? rule->profile : 0u);
+	lck_rw_done(&g_xnusu_rw);
+	if ((eff_prof & XNUSU_K_PROF_NET_EXEMPT) != 0) {
+		flags |= XNUSU_K_CTX_EXEMPT;
+	}
+	if (out_rule_id != NULL) {
+		*out_rule_id = eff_rid;
+	}
+	return flags;
+}
+
+bool
+xnusu_net_should_hide_inpcb(uint32_t ctx_flags, uint32_t rule_id, uint8_t proto,
+    uint16_t port_host, bool is_v6, const void *addr)
+{
+	if ((ctx_flags & XNUSU_K_CTX_EXEMPT) != 0 || port_host == 0 ||
+	    __atomic_load_n(&g_xnusu_port_count, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0) {
+		return false;
+	}
+	bool is_lo = xnusu_k_is_loopback(is_v6, addr);
+	bool hit = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	for (uint32_t i = 0; i < g_xnusu_ports.rule_count && i < XNUSU_K_MAX_PORTS; i++) {
+		const xnusu_k_port_rule_t *r = &g_xnusu_ports.rules[i];
+		if (!r->enabled || (r->proto & proto) == 0) {
+			continue;
+		}
+		if (r->addr_scope == XNUSU_K_ADDR_LOOPBACK && !is_lo) {
+			continue;
+		}
+		if (port_host < r->port_start || port_host > r->port_end) {
+			continue;
+		}
+		if (!xnusu_k_stealth_scope_ok(r->scope, r->target_rule_id, ctx_flags, rule_id)) {
+			continue;
+		}
+		hit = true;
+		break;
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	if (hit) {
+		__atomic_fetch_add(&g_xnusu_port_hits, 1, __ATOMIC_RELAXED);
+	}
+	return hit;
+}
+
+bool
+xnusu_net_should_hide_port(proc_t p, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr)
+{
+	if (!xnusu_is_enabled() || port_host == 0 ||
+	    __atomic_load_n(&g_xnusu_port_count, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0) {
+		return false;
+	}
+	uint32_t rid = 0;
+	uint32_t ctx = xnusu_stealth_caller_ctx(p, &rid);
+	return xnusu_net_should_hide_inpcb(ctx, rid, proto, port_host, is_v6, addr);
+}
+
+bool
+xnusu_proc_should_hide(uint32_t ctx_flags, uint32_t rule_id, proc_t target)
+{
+	if ((ctx_flags & XNUSU_K_CTX_EXEMPT) != 0 || target == NULL ||
+	    __atomic_load_n(&g_xnusu_hproc_count, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0) {
+		return false;
+	}
+	uint32_t tpid = (uint32_t)proc_pid(target);
+	bool hit = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	for (uint32_t i = 0; i < g_xnusu_hprocs.rule_count && i < XNUSU_K_MAX_HPROCS; i++) {
+		const xnusu_k_hproc_rule_t *r = &g_xnusu_hprocs.rules[i];
+		if (!r->enabled || !xnusu_k_stealth_scope_ok(r->scope, r->target_rule_id, ctx_flags, rule_id)) {
+			continue;
+		}
+		if (r->match_pid) {
+			if (tpid == r->pid) {
+				hit = true;
+				break;
+			}
+		} else if (strcmp(target->p_comm, r->comm) == 0) {
+			hit = true;
+			break;
+		}
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	if (hit) {
+		__atomic_fetch_add(&g_xnusu_hproc_hits, 1, __ATOMIC_RELAXED);
+	}
+	return hit;
+}
+
+bool
+xnusu_sysctl_name_hidden(uint32_t ctx_flags, uint32_t rule_id, const char *name)
+{
+	if ((ctx_flags & XNUSU_K_CTX_EXEMPT) != 0 || name == NULL || name[0] == '\0' ||
+	    __atomic_load_n(&g_xnusu_hsys_count, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0) {
+		return false;
+	}
+	bool hit = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	for (uint32_t i = 0; i < g_xnusu_hsys.rule_count && i < XNUSU_K_MAX_HSYS; i++) {
+		const xnusu_k_hsys_rule_t *r = &g_xnusu_hsys.rules[i];
+		if (!r->enabled || !xnusu_k_stealth_scope_ok(r->scope, r->target_rule_id, ctx_flags, rule_id)) {
+			continue;
+		}
+		size_t rlen = strlen(r->name);
+		if (r->is_prefix) {
+			if (strncmp(name, r->name, rlen) == 0 && (name[rlen] == '\0' || name[rlen] == '.')) {
+				hit = true;
+				break;
+			}
+		} else if (strcmp(name, r->name) == 0) {
+			hit = true;
+			break;
+		}
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	if (hit) {
+		__atomic_fetch_add(&g_xnusu_hsys_hits, 1, __ATOMIC_RELAXED);
+	}
+	return hit;
+}
+
+/* Must be called OUTSIDE proc_lock(p). Strictly CDHash-only. */
+bool
+xnusu_proc_is_platform_binary(proc_t p)
+{
+	if (!xnusu_is_enabled() || xnusu_k_boot_safe() || p == NULL ||
+	    __atomic_load_n(&g_xnusu_policy.rule_count, __ATOMIC_RELAXED) == 0) {
+		return false;
+	}
+	xnusu_k_caller_t caller;
+	xnusu_k_fill_caller(p, NULL, &caller);
+	lck_rw_lock_shared(&g_xnusu_rw);
+	const xnusu_k_allow_rule_t *r = (g_xnusu_safe_active == 0) ? xnusu_k_match_locked(&caller) : NULL;
+	bool ok = (r != NULL && r->match_mode == XNUSU_K_MATCH_CDHASH &&
+	    (r->profile & XNUSU_K_PROF_PLATFORM_BIN) != 0);
+	lck_rw_done(&g_xnusu_rw);
+	return ok;
+}
+
+static uint16_t
+xnusu_k_decode_ports(const uint8_t *buf, size_t len, xnusu_k_ports_t *out)
+{
+	if (buf == NULL || len < XNUSU_K_FILE_HDR_BYTES ||
+	    xnusu_k_u32_le(buf) != XNUSU_K_FILE_MAGIC_PORTS) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	if (xnusu_k_u32_le(buf + 4) != XNUSU_K_FILE_VERSION) {
+		return XNUSU_K_ERR_BAD_VERSION;
+	}
+	uint32_t count = xnusu_k_u32_le(buf + 8);
+	uint32_t plen = xnusu_k_u32_le(buf + 12);
+	if (count > XNUSU_K_MAX_PORTS || plen != len - XNUSU_K_FILE_HDR_BYTES ||
+	    plen != 4u + (size_t)count * XNUSU_K_PORT_REC_BYTES) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	const uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	uint8_t digest[32];
+	xnusu_k_sha256(p, plen, digest);
+	if (!xnusu_k_ct_eq(digest, buf + 16, 32)) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	memset(out, 0, sizeof(*out));
+	out->generation = xnusu_k_u32_le(p);
+	const uint8_t *cur = p + 4u;
+	for (uint32_t i = 0; i < count; i++) {
+		xnusu_k_port_rule_t *r = &out->rules[i];
+		r->enabled = cur[0];
+		r->proto = cur[1];
+		r->addr_scope = cur[2];
+		r->scope = cur[3];
+		r->port_start = xnusu_k_u16_le(cur + 4);
+		r->port_end = xnusu_k_u16_le(cur + 6);
+		r->target_rule_id = xnusu_k_u32_le(cur + 8);
+		memcpy(r->module_id, cur + 16, XNUSU_K_MOD_ID_MAX);
+		r->module_id[XNUSU_K_MOD_ID_MAX - 1] = '\0';
+		cur += XNUSU_K_PORT_REC_BYTES;
+		if (r->proto < XNUSU_K_PROTO_TCP || r->proto > XNUSU_K_PROTO_BOTH ||
+		    r->addr_scope > XNUSU_K_ADDR_ANY || r->scope > XNUSU_K_STEALTH_RULE ||
+		    (r->scope == XNUSU_K_STEALTH_RULE && r->target_rule_id == 0) ||
+		    r->port_start == 0 || r->port_end < r->port_start ||
+		    !xnusu_k_opt_mod_id_ok(r->module_id)) {
+			return XNUSU_K_ERR_INVALID;
+		}
+	}
+	out->rule_count = count;
+	return XNUSU_K_ERR_OK;
+}
+
+static uint16_t
+xnusu_k_encode_ports_locked(uint8_t **out_buf, size_t *out_len)
+{
+	uint32_t count = g_xnusu_ports.rule_count;
+	size_t plen = 4u + (size_t)count * XNUSU_K_PORT_REC_BYTES;
+	size_t need = XNUSU_K_FILE_HDR_BYTES + plen;
+	if (count > XNUSU_K_MAX_PORTS || need > XNUSU_K_MAX_PAYLOAD) {
+		return XNUSU_K_ERR_FULL;
+	}
+	uint8_t *buf = kalloc_data(need, Z_NOWAIT);
+	if (buf == NULL) {
+		return XNUSU_K_ERR_IO;
+	}
+	memset(buf, 0, need);
+	uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	xnusu_k_put_u32_le(p, g_xnusu_ports.generation);
+	uint8_t *cur = p + 4u;
+	for (uint32_t i = 0; i < count; i++) {
+		const xnusu_k_port_rule_t *r = &g_xnusu_ports.rules[i];
+		cur[0] = r->enabled;
+		cur[1] = r->proto;
+		cur[2] = r->addr_scope;
+		cur[3] = r->scope;
+		xnusu_k_put_u16_le(cur + 4, r->port_start);
+		xnusu_k_put_u16_le(cur + 6, r->port_end);
+		xnusu_k_put_u32_le(cur + 8, r->target_rule_id);
+		memcpy(cur + 16, r->module_id, XNUSU_K_MOD_ID_MAX);
+		cur += XNUSU_K_PORT_REC_BYTES;
+	}
+	xnusu_k_put_u32_le(buf + 0, XNUSU_K_FILE_MAGIC_PORTS);
+	xnusu_k_put_u32_le(buf + 4, XNUSU_K_FILE_VERSION);
+	xnusu_k_put_u32_le(buf + 8, count);
+	xnusu_k_put_u32_le(buf + 12, (uint32_t)plen);
+	xnusu_k_sha256(p, plen, buf + 16);
+	*out_buf = buf;
+	*out_len = need;
+	return XNUSU_K_ERR_OK;
+}
+
+static uint16_t
+xnusu_k_decode_hprocs(const uint8_t *buf, size_t len, xnusu_k_hprocs_t *out)
+{
+	if (buf == NULL || len < XNUSU_K_FILE_HDR_BYTES ||
+	    xnusu_k_u32_le(buf) != XNUSU_K_FILE_MAGIC_HPROC) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	if (xnusu_k_u32_le(buf + 4) != XNUSU_K_FILE_VERSION) {
+		return XNUSU_K_ERR_BAD_VERSION;
+	}
+	uint32_t count = xnusu_k_u32_le(buf + 8);
+	uint32_t plen = xnusu_k_u32_le(buf + 12);
+	if (count > XNUSU_K_MAX_HPROCS || plen != len - XNUSU_K_FILE_HDR_BYTES ||
+	    plen != 4u + (size_t)count * XNUSU_K_HPROC_REC_BYTES) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	const uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	uint8_t digest[32];
+	xnusu_k_sha256(p, plen, digest);
+	if (!xnusu_k_ct_eq(digest, buf + 16, 32)) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	memset(out, 0, sizeof(*out));
+	out->generation = xnusu_k_u32_le(p);
+	const uint8_t *cur = p + 4u;
+	for (uint32_t i = 0; i < count; i++) {
+		xnusu_k_hproc_rule_t *r = &out->rules[i];
+		r->enabled = cur[0];
+		r->match_pid = cur[1];
+		r->scope = cur[2];
+		r->pid = xnusu_k_u32_le(cur + 4);
+		r->target_rule_id = xnusu_k_u32_le(cur + 8);
+		memcpy(r->comm, cur + 12, XNUSU_K_COMM_MAX);
+		r->comm[XNUSU_K_COMM_MAX - 1] = '\0';
+		memcpy(r->module_id, cur + 12 + XNUSU_K_COMM_MAX, XNUSU_K_MOD_ID_MAX);
+		r->module_id[XNUSU_K_MOD_ID_MAX - 1] = '\0';
+		cur += XNUSU_K_HPROC_REC_BYTES;
+		if (r->match_pid > 1u || r->scope > XNUSU_K_STEALTH_RULE ||
+		    (r->scope == XNUSU_K_STEALTH_RULE && r->target_rule_id == 0) ||
+		    (r->match_pid ? (r->pid == 0) : (r->comm[0] == '\0')) ||
+		    !xnusu_k_opt_mod_id_ok(r->module_id)) {
+			return XNUSU_K_ERR_INVALID;
+		}
+	}
+	out->rule_count = count;
+	return XNUSU_K_ERR_OK;
+}
+
+static uint16_t
+xnusu_k_encode_hprocs_locked(uint8_t **out_buf, size_t *out_len)
+{
+	uint32_t count = g_xnusu_hprocs.rule_count;
+	size_t plen = 4u + (size_t)count * XNUSU_K_HPROC_REC_BYTES;
+	size_t need = XNUSU_K_FILE_HDR_BYTES + plen;
+	if (count > XNUSU_K_MAX_HPROCS || need > XNUSU_K_MAX_PAYLOAD) {
+		return XNUSU_K_ERR_FULL;
+	}
+	uint8_t *buf = kalloc_data(need, Z_NOWAIT);
+	if (buf == NULL) {
+		return XNUSU_K_ERR_IO;
+	}
+	memset(buf, 0, need);
+	uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	xnusu_k_put_u32_le(p, g_xnusu_hprocs.generation);
+	uint8_t *cur = p + 4u;
+	for (uint32_t i = 0; i < count; i++) {
+		const xnusu_k_hproc_rule_t *r = &g_xnusu_hprocs.rules[i];
+		cur[0] = r->enabled;
+		cur[1] = r->match_pid;
+		cur[2] = r->scope;
+		xnusu_k_put_u32_le(cur + 4, r->pid);
+		xnusu_k_put_u32_le(cur + 8, r->target_rule_id);
+		memcpy(cur + 12, r->comm, XNUSU_K_COMM_MAX);
+		memcpy(cur + 12 + XNUSU_K_COMM_MAX, r->module_id, XNUSU_K_MOD_ID_MAX);
+		cur += XNUSU_K_HPROC_REC_BYTES;
+	}
+	xnusu_k_put_u32_le(buf + 0, XNUSU_K_FILE_MAGIC_HPROC);
+	xnusu_k_put_u32_le(buf + 4, XNUSU_K_FILE_VERSION);
+	xnusu_k_put_u32_le(buf + 8, count);
+	xnusu_k_put_u32_le(buf + 12, (uint32_t)plen);
+	xnusu_k_sha256(p, plen, buf + 16);
+	*out_buf = buf;
+	*out_len = need;
+	return XNUSU_K_ERR_OK;
+}
+
+static uint16_t
+xnusu_k_decode_hsys(const uint8_t *buf, size_t len, xnusu_k_hsys_t *out)
+{
+	if (buf == NULL || len < XNUSU_K_FILE_HDR_BYTES ||
+	    xnusu_k_u32_le(buf) != XNUSU_K_FILE_MAGIC_HSYS) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	if (xnusu_k_u32_le(buf + 4) != XNUSU_K_FILE_VERSION) {
+		return XNUSU_K_ERR_BAD_VERSION;
+	}
+	uint32_t count = xnusu_k_u32_le(buf + 8);
+	uint32_t plen = xnusu_k_u32_le(buf + 12);
+	if (count > XNUSU_K_MAX_HSYS || plen != len - XNUSU_K_FILE_HDR_BYTES ||
+	    plen != 4u + (size_t)count * XNUSU_K_HSYS_REC_BYTES) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	const uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	uint8_t digest[32];
+	xnusu_k_sha256(p, plen, digest);
+	if (!xnusu_k_ct_eq(digest, buf + 16, 32)) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	memset(out, 0, sizeof(*out));
+	out->generation = xnusu_k_u32_le(p);
+	const uint8_t *cur = p + 4u;
+	for (uint32_t i = 0; i < count; i++) {
+		xnusu_k_hsys_rule_t *r = &out->rules[i];
+		r->enabled = cur[0];
+		r->is_prefix = cur[1];
+		r->scope = cur[2];
+		r->target_rule_id = xnusu_k_u32_le(cur + 4);
+		memcpy(r->name, cur + 8, XNUSU_K_SYSNAME_MAX);
+		r->name[XNUSU_K_SYSNAME_MAX - 1] = '\0';
+		memcpy(r->module_id, cur + 8 + XNUSU_K_SYSNAME_MAX, XNUSU_K_MOD_ID_MAX);
+		r->module_id[XNUSU_K_MOD_ID_MAX - 1] = '\0';
+		cur += XNUSU_K_HSYS_REC_BYTES;
+		if (r->is_prefix > 1u || r->scope > XNUSU_K_STEALTH_RULE ||
+		    (r->scope == XNUSU_K_STEALTH_RULE && r->target_rule_id == 0) ||
+		    !xnusu_k_sysname_ok(r->name) || !xnusu_k_opt_mod_id_ok(r->module_id)) {
+			return XNUSU_K_ERR_INVALID;
+		}
+	}
+	out->rule_count = count;
+	return XNUSU_K_ERR_OK;
+}
+
+static uint16_t
+xnusu_k_encode_hsys_locked(uint8_t **out_buf, size_t *out_len)
+{
+	uint32_t count = g_xnusu_hsys.rule_count;
+	size_t plen = 4u + (size_t)count * XNUSU_K_HSYS_REC_BYTES;
+	size_t need = XNUSU_K_FILE_HDR_BYTES + plen;
+	if (count > XNUSU_K_MAX_HSYS || need > XNUSU_K_MAX_PAYLOAD) {
+		return XNUSU_K_ERR_FULL;
+	}
+	uint8_t *buf = kalloc_data(need, Z_NOWAIT);
+	if (buf == NULL) {
+		return XNUSU_K_ERR_IO;
+	}
+	memset(buf, 0, need);
+	uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	xnusu_k_put_u32_le(p, g_xnusu_hsys.generation);
+	uint8_t *cur = p + 4u;
+	for (uint32_t i = 0; i < count; i++) {
+		const xnusu_k_hsys_rule_t *r = &g_xnusu_hsys.rules[i];
+		cur[0] = r->enabled;
+		cur[1] = r->is_prefix;
+		cur[2] = r->scope;
+		xnusu_k_put_u32_le(cur + 4, r->target_rule_id);
+		memcpy(cur + 8, r->name, XNUSU_K_SYSNAME_MAX);
+		memcpy(cur + 8 + XNUSU_K_SYSNAME_MAX, r->module_id, XNUSU_K_MOD_ID_MAX);
+		cur += XNUSU_K_HSYS_REC_BYTES;
+	}
+	xnusu_k_put_u32_le(buf + 0, XNUSU_K_FILE_MAGIC_HSYS);
+	xnusu_k_put_u32_le(buf + 4, XNUSU_K_FILE_VERSION);
+	xnusu_k_put_u32_le(buf + 8, count);
+	xnusu_k_put_u32_le(buf + 12, (uint32_t)plen);
+	xnusu_k_sha256(p, plen, buf + 16);
+	*out_buf = buf;
+	*out_len = need;
+	return XNUSU_K_ERR_OK;
+}
+
+static bool
+xnusu_k_hw_ascii_ok(const char *s, size_t max_len, bool allow_empty)
+{
+	size_t n = strnlen(s, max_len);
+	if (n == max_len) {
+		return false;
+	}
+	if (n == 0) {
+		return allow_empty;
+	}
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c < 0x20u || c >= 0x7fu) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static uint16_t
+xnusu_k_decode_hw(const uint8_t *buf, size_t len, xnusu_k_hw_spoof_t *out)
+{
+	if (buf == NULL || len < XNUSU_K_FILE_HDR_BYTES ||
+	    xnusu_k_u32_le(buf) != XNUSU_K_FILE_MAGIC_HW) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	if (xnusu_k_u32_le(buf + 4) != XNUSU_K_FILE_VERSION) {
+		return XNUSU_K_ERR_BAD_VERSION;
+	}
+	uint32_t count = xnusu_k_u32_le(buf + 8);
+	uint32_t plen = xnusu_k_u32_le(buf + 12);
+	if (count > 1u || plen != len - XNUSU_K_FILE_HDR_BYTES || plen != XNUSU_K_HW_REC_BYTES) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	const uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	uint8_t digest[32];
+	xnusu_k_sha256(p, plen, digest);
+	if (!xnusu_k_ct_eq(digest, buf + 16, 32)) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	memset(out, 0, sizeof(*out));
+	out->enabled              = p[0];
+	out->scope                = p[1];
+	out->target_rule_id       = xnusu_k_u32_le(p + 4);
+	out->flags                = xnusu_k_u32_le(p + 8);
+	out->isa_mask             = xnusu_k_u32_le(p + 12);
+	out->memsize              = xnusu_k_u64_le(p + 16);
+	out->ncpu                 = xnusu_k_u32_le(p + 24);
+	out->p_cores              = xnusu_k_u32_le(p + 28);
+	out->e_cores              = xnusu_k_u32_le(p + 32);
+	out->cacheline            = xnusu_k_u32_le(p + 36);
+	out->pagesize             = xnusu_k_u32_le(p + 40);
+	out->l1i_bytes            = xnusu_k_u32_le(p + 44);
+	out->l1d_bytes            = xnusu_k_u32_le(p + 48);
+	out->l2_bytes             = xnusu_k_u32_le(p + 52);
+	out->storage_tier_gb      = xnusu_k_u32_le(p + 56);
+	out->gpu_family           = xnusu_k_u32_le(p + 60);
+	out->gpu_family_app_count = xnusu_k_u32_le(p + 64);
+	out->generation           = xnusu_k_u32_le(p + 68);
+	memcpy(out->preset_id,    p + 72,  32u);  out->preset_id[31] = '\0';
+	memcpy(out->hw_machine,   p + 104, 32u);  out->hw_machine[31] = '\0';
+	memcpy(out->hw_model,     p + 136, 32u);  out->hw_model[31] = '\0';
+	memcpy(out->hw_platform,  p + 168, 16u);  out->hw_platform[15] = '\0';
+	memcpy(out->osrelease,    p + 184, 32u);  out->osrelease[31] = '\0';
+	memcpy(out->osversion,    p + 216, 32u);  out->osversion[31] = '\0';
+	memcpy(out->kern_version, p + 248, 192u); out->kern_version[191] = '\0';
+	memcpy(out->gpu_name,     p + 440, 64u);  out->gpu_name[63] = '\0';
+	memcpy(out->gpu_product,  p + 504, 64u);  out->gpu_product[63] = '\0';
+	memcpy(out->gpu_vendor,   p + 568, 32u);  out->gpu_vendor[31] = '\0';
+	memcpy(out->module_id,    p + 600, XNUSU_K_MOD_ID_MAX);
+	out->module_id[XNUSU_K_MOD_ID_MAX - 1] = '\0';
+	if (out->enabled > 1u || out->scope > XNUSU_K_STEALTH_RULE ||
+	    (out->scope == XNUSU_K_STEALTH_RULE && out->enabled && out->target_rule_id == 0) ||
+	    (out->flags & ~XNUSU_K_HW_F_ALL_MASK) != 0u ||
+	    (out->isa_mask & ~XNUSU_K_ISA_ALL_MASK) != 0u ||
+	    out->gpu_family_app_count > XNUSU_K_HW_MAX_GPU_APPS ||
+	    !xnusu_k_opt_mod_id_ok(out->module_id)) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	for (uint32_t i = 0; i < out->gpu_family_app_count; i++) {
+		memcpy(out->gpu_family_apps[i],
+		    p + 664u + (size_t)i * XNUSU_K_HW_GPU_APP_MAX,
+		    XNUSU_K_HW_GPU_APP_MAX);
+		out->gpu_family_apps[i][XNUSU_K_HW_GPU_APP_MAX - 1] = '\0';
+		if (!xnusu_k_hw_ascii_ok(out->gpu_family_apps[i], XNUSU_K_HW_GPU_APP_MAX, false)) {
+			return XNUSU_K_ERR_INVALID;
+		}
+	}
+	if (out->enabled) {
+		if ((out->flags & XNUSU_K_HW_F_IDENTITY) != 0u &&
+		    (!xnusu_k_hw_ascii_ok(out->hw_machine, sizeof(out->hw_machine), false) ||
+		     !xnusu_k_hw_ascii_ok(out->hw_model, sizeof(out->hw_model), false))) {
+			return XNUSU_K_ERR_INVALID;
+		}
+		if ((out->flags & XNUSU_K_HW_F_CPU_MEM) != 0u &&
+		    (out->memsize < (512ULL * 1024ULL * 1024ULL) ||
+		     out->ncpu == 0u || out->ncpu > 64u ||
+		     ((out->p_cores != 0u || out->e_cores != 0u) && (out->p_cores + out->e_cores != out->ncpu)))) {
+			return XNUSU_K_ERR_INVALID;
+		}
+		if ((out->flags & XNUSU_K_HW_F_CACHE) != 0u &&
+		    ((out->pagesize != 16384u && out->pagesize != 4096u) ||
+		     (out->cacheline != 64u && out->cacheline != 128u) ||
+		     out->l1i_bytes == 0u || out->l1d_bytes == 0u || out->l2_bytes == 0u)) {
+			return XNUSU_K_ERR_INVALID;
+		}
+		if ((out->flags & XNUSU_K_HW_F_DARWIN_VER) != 0u &&
+		    (!xnusu_k_hw_ascii_ok(out->osrelease, sizeof(out->osrelease), false) ||
+		     !xnusu_k_hw_ascii_ok(out->kern_version, sizeof(out->kern_version), false))) {
+			return XNUSU_K_ERR_INVALID;
+		}
+		if ((out->flags & XNUSU_K_HW_F_GPU_NAME) != 0u &&
+		    (!xnusu_k_hw_ascii_ok(out->gpu_name, sizeof(out->gpu_name), false) ||
+		     !xnusu_k_hw_ascii_ok(out->gpu_product, sizeof(out->gpu_product), false) ||
+		     !xnusu_k_hw_ascii_ok(out->gpu_vendor, sizeof(out->gpu_vendor), false))) {
+			return XNUSU_K_ERR_INVALID;
+		}
+		if ((out->flags & XNUSU_K_HW_F_GPU_FAMILY) != 0u &&
+		    (out->gpu_family < 2u || out->gpu_family > 10u)) {
+			return XNUSU_K_ERR_INVALID;
+		}
+	}
+	return XNUSU_K_ERR_OK;
+}
+
+static uint16_t
+xnusu_k_encode_hw_locked(uint8_t **out_buf, size_t *out_len)
+{
+	size_t plen = XNUSU_K_HW_REC_BYTES;
+	size_t need = XNUSU_K_FILE_HDR_BYTES + plen;
+	uint8_t *buf = kalloc_data(need, Z_NOWAIT);
+	if (buf == NULL) {
+		return XNUSU_K_ERR_IO;
+	}
+	memset(buf, 0, need);
+	uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	const xnusu_k_hw_spoof_t *c = &g_xnusu_hw_cfg;
+	p[0] = c->enabled;
+	p[1] = c->scope;
+	xnusu_k_put_u32_le(p + 4, c->target_rule_id);
+	xnusu_k_put_u32_le(p + 8, c->flags);
+	xnusu_k_put_u32_le(p + 12, c->isa_mask);
+	xnusu_k_put_u64_le(p + 16, c->memsize);
+	xnusu_k_put_u32_le(p + 24, c->ncpu);
+	xnusu_k_put_u32_le(p + 28, c->p_cores);
+	xnusu_k_put_u32_le(p + 32, c->e_cores);
+	xnusu_k_put_u32_le(p + 36, c->cacheline);
+	xnusu_k_put_u32_le(p + 40, c->pagesize);
+	xnusu_k_put_u32_le(p + 44, c->l1i_bytes);
+	xnusu_k_put_u32_le(p + 48, c->l1d_bytes);
+	xnusu_k_put_u32_le(p + 52, c->l2_bytes);
+	xnusu_k_put_u32_le(p + 56, c->storage_tier_gb);
+	xnusu_k_put_u32_le(p + 60, c->gpu_family);
+	xnusu_k_put_u32_le(p + 64, c->gpu_family_app_count);
+	xnusu_k_put_u32_le(p + 68, c->generation);
+	memcpy(p + 72,  c->preset_id,    32u);
+	memcpy(p + 104, c->hw_machine,   32u);
+	memcpy(p + 136, c->hw_model,     32u);
+	memcpy(p + 168, c->hw_platform,  16u);
+	memcpy(p + 184, c->osrelease,    32u);
+	memcpy(p + 216, c->osversion,    32u);
+	memcpy(p + 248, c->kern_version, 192u);
+	memcpy(p + 440, c->gpu_name,     64u);
+	memcpy(p + 504, c->gpu_product,  64u);
+	memcpy(p + 568, c->gpu_vendor,   32u);
+	memcpy(p + 600, c->module_id,    XNUSU_K_MOD_ID_MAX);
+	for (uint32_t i = 0; i < c->gpu_family_app_count && i < XNUSU_K_HW_MAX_GPU_APPS; i++) {
+		memcpy(p + 664u + (size_t)i * XNUSU_K_HW_GPU_APP_MAX,
+		    c->gpu_family_apps[i], XNUSU_K_HW_GPU_APP_MAX);
+	}
+	xnusu_k_put_u32_le(buf + 0, XNUSU_K_FILE_MAGIC_HW);
+	xnusu_k_put_u32_le(buf + 4, XNUSU_K_FILE_VERSION);
+	xnusu_k_put_u32_le(buf + 8, c->enabled ? 1u : 0u);
+	xnusu_k_put_u32_le(buf + 12, (uint32_t)plen);
+	xnusu_k_sha256(p, plen, buf + 16);
+	*out_buf = buf;
+	*out_len = need;
+	return XNUSU_K_ERR_OK;
+}
+
+static bool
+xnusu_k_rh_path_valid(const char *p)
+{
+	if (!xnusu_k_hw_ascii_ok(p, XNUSU_K_RH_PATH_MAX, false)) {
+		return false;
+	}
+	if (p[0] != '/' || p[1] == '\0') {
+		return false;
+	}
+	if (strnstr(p, "/../", XNUSU_K_RH_PATH_MAX) != NULL || strcmp(p, "/..") == 0) {
+		return false;
+	}
+	if (strcmp(p, "/System") == 0 || strcmp(p, "/usr") == 0 || strcmp(p, "/var") == 0 ||
+	    strcmp(p, "/private") == 0 || strcmp(p, "/private/var") == 0 ||
+	    strcmp(p, "/Applications") == 0 || strcmp(p, "/Library") == 0 || strcmp(p, "/dev") == 0) {
+		return false;
+	}
+	return true;
+}
+
+static uint16_t
+xnusu_k_decode_rh(const uint8_t *buf, size_t len, xnusu_k_roothide_t *out)
+{
+	if (buf == NULL || len < XNUSU_K_FILE_HDR_BYTES ||
+	    xnusu_k_u32_le(buf) != XNUSU_K_FILE_MAGIC_RH) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	if (xnusu_k_u32_le(buf + 4) != XNUSU_K_FILE_VERSION) {
+		return XNUSU_K_ERR_BAD_VERSION;
+	}
+	uint32_t count = xnusu_k_u32_le(buf + 8);
+	uint32_t plen = xnusu_k_u32_le(buf + 12);
+	if (count > 1u || plen != len - XNUSU_K_FILE_HDR_BYTES || plen != XNUSU_K_RH_REC_BYTES) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	const uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	uint8_t digest[32];
+	xnusu_k_sha256(p, plen, digest);
+	if (!xnusu_k_ct_eq(digest, buf + 16, 32)) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	memset(out, 0, sizeof(*out));
+	out->enabled           = p[0];
+	out->app_mode          = p[1];
+	out->app_count         = p[2];
+	out->custom_path_count = p[3];
+	out->flags             = xnusu_k_u32_le(p + 4);
+	out->generation        = xnusu_k_u32_le(p + 8);
+	out->reserved          = xnusu_k_u32_le(p + 12);
+	memcpy(out->ssv_snapshot_from, p + 16, XNUSU_K_RH_SSV_MAX);
+	out->ssv_snapshot_from[XNUSU_K_RH_SSV_MAX - 1] = '\0';
+	memcpy(out->module_id, p + 144, XNUSU_K_MOD_ID_MAX);
+	out->module_id[XNUSU_K_MOD_ID_MAX - 1] = '\0';
+	if (out->enabled > 1u || out->app_mode > XNUSU_K_RH_APPMODE_DENY ||
+	    (out->flags & ~XNUSU_K_RH_F_ALL_MASK) != 0u ||
+	    out->app_count > XNUSU_K_RH_MAX_APPS ||
+	    out->custom_path_count > XNUSU_K_RH_MAX_PATHS ||
+	    !xnusu_k_hw_ascii_ok(out->ssv_snapshot_from, XNUSU_K_RH_SSV_MAX, true) ||
+	    (out->ssv_snapshot_from[0] != '\0' && strncmp(out->ssv_snapshot_from, "com.apple.os.update-", 20u) != 0) ||
+	    !xnusu_k_opt_mod_id_ok(out->module_id)) {
+		return XNUSU_K_ERR_INVALID;
+	}
+	for (uint8_t i = 0; i < out->app_count; i++) {
+		memcpy(out->app_list[i], p + 208u + (size_t)i * XNUSU_K_RH_APP_MAX, XNUSU_K_RH_APP_MAX);
+		out->app_list[i][XNUSU_K_RH_APP_MAX - 1] = '\0';
+		if (!xnusu_k_hw_ascii_ok(out->app_list[i], XNUSU_K_RH_APP_MAX, false)) {
+			return XNUSU_K_ERR_INVALID;
+		}
+	}
+	for (uint8_t i = 0; i < out->custom_path_count; i++) {
+		memcpy(out->custom_paths[i], p + 2256u + (size_t)i * XNUSU_K_RH_PATH_MAX, XNUSU_K_RH_PATH_MAX);
+		out->custom_paths[i][XNUSU_K_RH_PATH_MAX - 1] = '\0';
+		if (!xnusu_k_rh_path_valid(out->custom_paths[i])) {
+			return XNUSU_K_ERR_INVALID;
+		}
+	}
+	return XNUSU_K_ERR_OK;
+}
+
+static uint16_t
+xnusu_k_encode_rh_locked(uint8_t **out_buf, size_t *out_len)
+{
+	size_t plen = XNUSU_K_RH_REC_BYTES;
+	size_t need = XNUSU_K_FILE_HDR_BYTES + plen;
+	if (need > XNUSU_K_MAX_PAYLOAD) {
+		return XNUSU_K_ERR_FULL;
+	}
+	uint8_t *buf = kalloc_data(need, Z_NOWAIT);
+	if (buf == NULL) {
+		return XNUSU_K_ERR_IO;
+	}
+	memset(buf, 0, need);
+	uint8_t *p = buf + XNUSU_K_FILE_HDR_BYTES;
+	const xnusu_k_roothide_t *c = &g_xnusu_rh_cfg;
+	p[0] = c->enabled;
+	p[1] = c->app_mode;
+	p[2] = c->app_count;
+	p[3] = c->custom_path_count;
+	xnusu_k_put_u32_le(p + 4, c->flags);
+	xnusu_k_put_u32_le(p + 8, c->generation);
+	xnusu_k_put_u32_le(p + 12, c->reserved);
+	memcpy(p + 16, c->ssv_snapshot_from, XNUSU_K_RH_SSV_MAX);
+	memcpy(p + 144, c->module_id, XNUSU_K_MOD_ID_MAX);
+	for (uint8_t i = 0; i < c->app_count && i < XNUSU_K_RH_MAX_APPS; i++) {
+		memcpy(p + 208u + (size_t)i * XNUSU_K_RH_APP_MAX, c->app_list[i], XNUSU_K_RH_APP_MAX);
+	}
+	for (uint8_t i = 0; i < c->custom_path_count && i < XNUSU_K_RH_MAX_PATHS; i++) {
+		memcpy(p + 2256u + (size_t)i * XNUSU_K_RH_PATH_MAX, c->custom_paths[i], XNUSU_K_RH_PATH_MAX);
+	}
+	xnusu_k_put_u32_le(buf + 0, XNUSU_K_FILE_MAGIC_RH);
+	xnusu_k_put_u32_le(buf + 4, XNUSU_K_FILE_VERSION);
+	xnusu_k_put_u32_le(buf + 8, c->enabled ? 1u : 0u);
+	xnusu_k_put_u32_le(buf + 12, (uint32_t)plen);
+	xnusu_k_sha256(p, plen, buf + 16);
+	*out_buf = buf;
+	*out_len = need;
+	return XNUSU_K_ERR_OK;
+}
+
+static const char *const kXnusuSynthIsaNames[XNUSU_K_SYNTH_ISA_COUNT] = {
+	"hw.optional.neon",
+	"hw.optional.arm.FEAT_AES",
+	"hw.optional.arm.FEAT_SHA1",
+	"hw.optional.arm.FEAT_SHA256",
+	"hw.optional.arm.FEAT_SHA3",
+	"hw.optional.arm.FEAT_FP16",
+	"hw.optional.arm.FEAT_BF16",
+	"hw.optional.arm.FEAT_DotProd",
+	"hw.optional.armv8_crc32",
+	"hw.optional.arm.FEAT_PAUTH",
+	"hw.optional.arm.FEAT_BTI",
+};
+
+static int
+xnusu_k_isa_name_index(const char *name)
+{
+	if (name == NULL || strncmp(name, "hw.optional.", 12) != 0) {
+		return -1;
+	}
+	for (int i = 0; i < (int)XNUSU_K_SYNTH_ISA_COUNT; i++) {
+		if (strcmp(name, kXnusuSynthIsaNames[i]) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+bool
+xnusu_hw_isa_synthetic_oid(uint32_t ctx_flags, uint32_t rule_id, const char *name,
+    int *out_oid, size_t *out_len)
+{
+	if ((ctx_flags & XNUSU_K_CTX_EXEMPT) != 0 || name == NULL ||
+	    __atomic_load_n(&g_xnusu_hw_enabled, __ATOMIC_RELAXED) == 0 ||
+	    (__atomic_load_n(&g_xnusu_hw_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_HW_F_ISA) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0) {
+		return false;
+	}
+	int idx = xnusu_k_isa_name_index(name);
+	if (idx < 0) {
+		return false;
+	}
+	bool match = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	if (g_xnusu_hw_cfg.enabled && (g_xnusu_hw_cfg.flags & XNUSU_K_HW_F_ISA) != 0 &&
+	    xnusu_k_stealth_scope_ok(g_xnusu_hw_cfg.scope, g_xnusu_hw_cfg.target_rule_id, ctx_flags, rule_id)) {
+		match = true;
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	if (!match) {
+		return false;
+	}
+	if (out_oid != NULL && out_len != NULL) {
+		out_oid[0] = CTL_KERN;
+		out_oid[1] = (int)(XNUSU_K_SYNTH_ISA_BASE + (uint32_t)idx);
+		*out_len = 2;
+	}
+	return true;
+}
+
+int
+xnusu_hw_sysctl_override(uint32_t ctx_flags, uint32_t rule_id,
+    const int *mib, u_int miblen, const char *fullname, uint32_t oid_kind,
+    struct sysctl_req *req, bool *handled)
+{
+	*handled = false;
+	if ((ctx_flags & XNUSU_K_CTX_EXEMPT) != 0 || req == NULL ||
+	    __atomic_load_n(&g_xnusu_hw_enabled, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0) {
+		return 0;
+	}
+
+	enum {
+		HW_FLD_NONE = 0,
+		HW_FLD_MACHINE, HW_FLD_MODEL, HW_FLD_MEMSIZE,
+		HW_FLD_NCPU, HW_FLD_PCORES, HW_FLD_ECORES,
+		HW_FLD_CACHELINE, HW_FLD_PAGESIZE, HW_FLD_L1I, HW_FLD_L1D, HW_FLD_L2,
+		HW_FLD_OSRELEASE, HW_FLD_OSVERSION, HW_FLD_KERNVER,
+		HW_FLD_ISA,
+	} field = HW_FLD_NONE;
+	int isa_idx = -1;
+
+	if (mib != NULL && miblen == 2 && mib[0] == CTL_KERN &&
+	    (uint32_t)mib[1] >= XNUSU_K_SYNTH_ISA_BASE &&
+	    (uint32_t)mib[1] < XNUSU_K_SYNTH_ISA_BASE + XNUSU_K_SYNTH_ISA_COUNT) {
+		field = HW_FLD_ISA;
+		isa_idx = (int)((uint32_t)mib[1] - XNUSU_K_SYNTH_ISA_BASE);
+	} else if (mib != NULL && miblen == 2 && mib[0] == CTL_HW) {
+		switch (mib[1]) {
+		case HW_MACHINE:      field = HW_FLD_MACHINE; break;
+		case HW_MODEL:        field = HW_FLD_MODEL; break;
+		case HW_MEMSIZE:      field = HW_FLD_MEMSIZE; break;
+		case HW_NCPU:
+		case HW_AVAILCPU:     field = HW_FLD_NCPU; break;
+		case HW_CACHELINE:    field = HW_FLD_CACHELINE; break;
+		case HW_PAGESIZE:     field = HW_FLD_PAGESIZE; break;
+		case HW_L1ICACHESIZE: field = HW_FLD_L1I; break;
+		case HW_L1DCACHESIZE: field = HW_FLD_L1D; break;
+		case HW_L2CACHESIZE:  field = HW_FLD_L2; break;
+		default: break;
+		}
+	} else if (mib != NULL && miblen == 2 && mib[0] == CTL_KERN) {
+		switch (mib[1]) {
+		case KERN_OSRELEASE:  field = HW_FLD_OSRELEASE; break;
+		case KERN_VERSION:    field = HW_FLD_KERNVER; break;
+		case KERN_OSVERSION:  field = HW_FLD_OSVERSION; break;
+		default: break;
+		}
+	}
+
+	if (field == HW_FLD_NONE && fullname != NULL && fullname[0] != '\0') {
+		if (strcmp(fullname, "hw.machine") == 0) field = HW_FLD_MACHINE;
+		else if (strcmp(fullname, "hw.model") == 0) field = HW_FLD_MODEL;
+		else if (strcmp(fullname, "hw.memsize") == 0) field = HW_FLD_MEMSIZE;
+		else if (strcmp(fullname, "hw.ncpu") == 0 ||
+		         strcmp(fullname, "hw.physicalcpu") == 0 ||
+		         strcmp(fullname, "hw.physicalcpu_max") == 0 ||
+		         strcmp(fullname, "hw.logicalcpu") == 0 ||
+		         strcmp(fullname, "hw.logicalcpu_max") == 0 ||
+		         strcmp(fullname, "hw.activecpu") == 0) field = HW_FLD_NCPU;
+		else if (strcmp(fullname, "hw.perflevel0.physicalcpu") == 0 ||
+		         strcmp(fullname, "hw.perflevel0.physicalcpu_max") == 0 ||
+		         strcmp(fullname, "hw.perflevel0.logicalcpu") == 0 ||
+		         strcmp(fullname, "hw.perflevel0.logicalcpu_max") == 0) field = HW_FLD_PCORES;
+		else if (strcmp(fullname, "hw.perflevel1.physicalcpu") == 0 ||
+		         strcmp(fullname, "hw.perflevel1.physicalcpu_max") == 0 ||
+		         strcmp(fullname, "hw.perflevel1.logicalcpu") == 0 ||
+		         strcmp(fullname, "hw.perflevel1.logicalcpu_max") == 0) field = HW_FLD_ECORES;
+		else if (strcmp(fullname, "hw.cachelinesize") == 0) field = HW_FLD_CACHELINE;
+		else if (strcmp(fullname, "hw.pagesize") == 0) field = HW_FLD_PAGESIZE;
+		else if (strcmp(fullname, "hw.l1icachesize") == 0) field = HW_FLD_L1I;
+		else if (strcmp(fullname, "hw.l1dcachesize") == 0) field = HW_FLD_L1D;
+		else if (strcmp(fullname, "hw.l2cachesize") == 0) field = HW_FLD_L2;
+		else if (strcmp(fullname, "kern.osrelease") == 0) field = HW_FLD_OSRELEASE;
+		else if (strcmp(fullname, "kern.version") == 0) field = HW_FLD_KERNVER;
+		else if (strcmp(fullname, "kern.osversion") == 0) field = HW_FLD_OSVERSION;
+		else {
+			isa_idx = xnusu_k_isa_name_index(fullname);
+			if (isa_idx >= 0) {
+				field = HW_FLD_ISA;
+			}
+		}
+	}
+	if (field == HW_FLD_NONE) {
+		return 0;
+	}
+
+	char sbuf[192];
+	uint64_t u64_val = 0;
+	int32_t i32_val = 0;
+	int out_kind = 0;
+
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	const xnusu_k_hw_spoof_t *c = &g_xnusu_hw_cfg;
+	if (c->enabled &&
+	    xnusu_k_stealth_scope_ok(c->scope, c->target_rule_id, ctx_flags, rule_id)) {
+		switch (field) {
+		case HW_FLD_MACHINE:
+			if ((c->flags & XNUSU_K_HW_F_IDENTITY) != 0 && c->hw_machine[0]) {
+				strlcpy(sbuf, c->hw_machine, sizeof(sbuf));
+				out_kind = 1;
+			}
+			break;
+		case HW_FLD_MODEL:
+			if ((c->flags & XNUSU_K_HW_F_IDENTITY) != 0 && c->hw_model[0]) {
+				strlcpy(sbuf, c->hw_model, sizeof(sbuf));
+				out_kind = 1;
+			}
+			break;
+		case HW_FLD_MEMSIZE:
+			if ((c->flags & XNUSU_K_HW_F_CPU_MEM) != 0 && c->memsize > 0) {
+				u64_val = c->memsize;
+				out_kind = 2;
+			}
+			break;
+		case HW_FLD_NCPU:
+			if ((c->flags & XNUSU_K_HW_F_CPU_MEM) != 0 && c->ncpu > 0) {
+				i32_val = (int32_t)c->ncpu;
+				out_kind = 3;
+			}
+			break;
+		case HW_FLD_PCORES:
+			if ((c->flags & XNUSU_K_HW_F_CPU_MEM) != 0 && c->p_cores > 0) {
+				i32_val = (int32_t)c->p_cores;
+				out_kind = 3;
+			}
+			break;
+		case HW_FLD_ECORES:
+			if ((c->flags & XNUSU_K_HW_F_CPU_MEM) != 0 && (c->p_cores > 0 || c->e_cores > 0)) {
+				i32_val = (int32_t)c->e_cores;
+				out_kind = 3;
+			}
+			break;
+		case HW_FLD_CACHELINE:
+			if ((c->flags & XNUSU_K_HW_F_CACHE) != 0 && c->cacheline > 0) {
+				u64_val = c->cacheline;
+				i32_val = (int32_t)c->cacheline;
+				out_kind = 4;
+			}
+			break;
+		case HW_FLD_PAGESIZE:
+			if ((c->flags & XNUSU_K_HW_F_CACHE) != 0 && c->pagesize > 0) {
+				u64_val = c->pagesize;
+				i32_val = (int32_t)c->pagesize;
+				out_kind = 4;
+			}
+			break;
+		case HW_FLD_L1I:
+			if ((c->flags & XNUSU_K_HW_F_CACHE) != 0 && c->l1i_bytes > 0) {
+				u64_val = c->l1i_bytes;
+				i32_val = (int32_t)c->l1i_bytes;
+				out_kind = 4;
+			}
+			break;
+		case HW_FLD_L1D:
+			if ((c->flags & XNUSU_K_HW_F_CACHE) != 0 && c->l1d_bytes > 0) {
+				u64_val = c->l1d_bytes;
+				i32_val = (int32_t)c->l1d_bytes;
+				out_kind = 4;
+			}
+			break;
+		case HW_FLD_L2:
+			if ((c->flags & XNUSU_K_HW_F_CACHE) != 0 && c->l2_bytes > 0) {
+				u64_val = c->l2_bytes;
+				i32_val = (int32_t)c->l2_bytes;
+				out_kind = 4;
+			}
+			break;
+		case HW_FLD_OSRELEASE:
+			if ((c->flags & XNUSU_K_HW_F_DARWIN_VER) != 0 && c->osrelease[0]) {
+				strlcpy(sbuf, c->osrelease, sizeof(sbuf));
+				out_kind = 1;
+			}
+			break;
+		case HW_FLD_OSVERSION:
+			if ((c->flags & XNUSU_K_HW_F_DARWIN_VER) != 0 && c->osversion[0]) {
+				strlcpy(sbuf, c->osversion, sizeof(sbuf));
+				out_kind = 1;
+			}
+			break;
+		case HW_FLD_KERNVER:
+			if ((c->flags & XNUSU_K_HW_F_DARWIN_VER) != 0 && c->kern_version[0]) {
+				strlcpy(sbuf, c->kern_version, sizeof(sbuf));
+				out_kind = 1;
+			}
+			break;
+		case HW_FLD_ISA:
+			if ((c->flags & XNUSU_K_HW_F_ISA) != 0 && isa_idx >= 0 && isa_idx < (int)XNUSU_K_SYNTH_ISA_COUNT) {
+				i32_val = ((c->isa_mask & (1u << (uint32_t)isa_idx)) != 0u) ? 1 : 0;
+				out_kind = 3;
+			}
+			break;
+		default:
+			break;
+		}
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+
+	if (out_kind == 0) {
+		return 0;
+	}
+	if ((__atomic_load_n(&g_xnusu_hw_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_HW_F_CLOCK_SYNC) != 0) {
+		int cur_pid = proc_pid(current_proc());
+		if (!xnusu_hw_pid_should_trap_clock(cur_pid)) {
+			xnusu_hw_clock_mark_pid(cur_pid, true);
+		}
+		xnusu_arm64_apply_cntkctl(true);
+	}
+	__atomic_fetch_add(&g_xnusu_hw_hits, 1, __ATOMIC_RELAXED);
+	*handled = true;
+	if (out_kind == 1) {
+		return SYSCTL_OUT(req, sbuf, strlen(sbuf) + 1u);
+	}
+	if (out_kind == 2) {
+		return SYSCTL_OUT(req, &u64_val, sizeof(u64_val));
+	}
+	if (out_kind == 4 && ((oid_kind & CTLTYPE) == CTLTYPE_QUAD ||
+	    (oid_kind == 0 && req->oldptr != USER_ADDR_NULL && req->oldlen == sizeof(uint64_t)))) {
+		return SYSCTL_OUT(req, &u64_val, sizeof(u64_val));
+	}
+	return SYSCTL_OUT(req, &i32_val, sizeof(i32_val));
+}
+
+bool
+xnusu_hw_iokit_enabled(void)
+{
+	return __atomic_load_n(&g_xnusu_hw_enabled, __ATOMIC_RELAXED) != 0 &&
+	    (__atomic_load_n(&g_xnusu_hw_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_HW_F_IOKIT) != 0 &&
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) == 0;
+}
+
+bool
+xnusu_hw_iokit_sanitize_prop(proc_t p, const char *prop_name,
+    const char *orig_val, size_t orig_len,
+    char *out_buf, size_t out_cap, size_t *out_len)
+{
+	(void)orig_val;
+	(void)orig_len;
+	if (!xnusu_hw_iokit_enabled() || p == NULL || prop_name == NULL ||
+	    out_buf == NULL || out_cap < 32u || out_len == NULL) {
+		return false;
+	}
+	int pkind = 0;
+	if (strcmp(prop_name, "boot-args") == 0) pkind = 1;
+	else if (strcmp(prop_name, "compatible") == 0) pkind = 2;
+	else if (strcmp(prop_name, "model") == 0) pkind = 3;
+	else if (strcmp(prop_name, "manufacturer") == 0) pkind = 4;
+	else if (strcmp(prop_name, "platform-name") == 0) pkind = 5;
+	else return false;
+
+	uint32_t rid = 0;
+	uint32_t ctx = xnusu_stealth_caller_ctx(p, &rid);
+	if ((ctx & XNUSU_K_CTX_EXEMPT) != 0) {
+		return false;
+	}
+	bool match = false;
+	char mach[32], mdl[32], plat[16];
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	if (g_xnusu_hw_cfg.enabled && (g_xnusu_hw_cfg.flags & XNUSU_K_HW_F_IOKIT) != 0 &&
+	    xnusu_k_stealth_scope_ok(g_xnusu_hw_cfg.scope, g_xnusu_hw_cfg.target_rule_id, ctx, rid)) {
+		match = true;
+		strlcpy(mach, g_xnusu_hw_cfg.hw_machine, sizeof(mach));
+		strlcpy(mdl, g_xnusu_hw_cfg.hw_model, sizeof(mdl));
+		strlcpy(plat, g_xnusu_hw_cfg.hw_platform, sizeof(plat));
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	if (!match) {
+		return false;
+	}
+	if (pkind == 1) {
+		out_buf[0] = '\0';
+		*out_len = 1u;
+	} else if (pkind == 2) {
+		int n = snprintf(out_buf, out_cap, "%s", mach[0] ? mach : "iPad17,3");
+		if (n < 0 || (size_t)n + 1u >= out_cap) return false;
+		size_t pos = (size_t)n + 1u;
+		if (mdl[0] && pos + strlen(mdl) + 1u < out_cap) {
+			size_t ml = strlen(mdl) + 1u;
+			memcpy(out_buf + pos, mdl, ml);
+			pos += ml;
+		}
+		if (pos + 9u <= out_cap) {
+			memcpy(out_buf + pos, "AppleARM", 9u);
+			pos += 9u;
+		}
+		*out_len = pos;
+	} else if (pkind == 3) {
+		int n = snprintf(out_buf, out_cap, "%s", mach[0] ? mach : "iPad17,3");
+		if (n < 0) return false;
+		*out_len = (size_t)n + 1u;
+	} else if (pkind == 4) {
+		int n = snprintf(out_buf, out_cap, "Apple Inc.");
+		*out_len = (size_t)n + 1u;
+	} else {
+		int n = snprintf(out_buf, out_cap, "%s", plat[0] ? plat : "t8142");
+		if (n < 0) return false;
+		*out_len = (size_t)n + 1u;
+	}
+	__atomic_fetch_add(&g_xnusu_hw_hits, 1, __ATOMIC_RELAXED);
+	return true;
+}
+
+bool
+xnusu_hw_statfs_enabled(void)
+{
+	return __atomic_load_n(&g_xnusu_hw_enabled, __ATOMIC_RELAXED) != 0 &&
+	    (__atomic_load_n(&g_xnusu_hw_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_HW_F_STORAGE_TIER) != 0 &&
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) == 0;
+}
+
+static uint32_t
+xnusu_k_hw_storage_tier_for_proc(proc_t p, const char *mnton)
+{
+	if (!xnusu_hw_statfs_enabled() || p == NULL || mnton == NULL) {
+		return 0;
+	}
+	if (strcmp(mnton, "/private/var") != 0 && strcmp(mnton, "/var") != 0) {
+		return 0;
+	}
+	uint32_t rid = 0;
+	uint32_t ctx = xnusu_stealth_caller_ctx(p, &rid);
+	if ((ctx & XNUSU_K_CTX_EXEMPT) != 0) {
+		return 0;
+	}
+	uint32_t tier = 0;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	if (g_xnusu_hw_cfg.enabled &&
+	    (g_xnusu_hw_cfg.flags & XNUSU_K_HW_F_STORAGE_TIER) != 0 &&
+	    g_xnusu_hw_cfg.storage_tier_gb > 0 &&
+	    xnusu_k_stealth_scope_ok(g_xnusu_hw_cfg.scope, g_xnusu_hw_cfg.target_rule_id, ctx, rid)) {
+		tier = g_xnusu_hw_cfg.storage_tier_gb;
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	return tier;
+}
+
+void
+xnusu_hw_statfs_override(proc_t p, struct vfsstatfs *sfsp)
+{
+	if (sfsp == NULL || sfsp->f_bsize == 0) {
+		return;
+	}
+	uint32_t tier = xnusu_k_hw_storage_tier_for_proc(p, sfsp->f_mntonname);
+	if (tier == 0) {
+		return;
+	}
+	uint64_t new_blocks = ((uint64_t)tier * 920000000ULL) / (uint64_t)sfsp->f_bsize;
+	if (new_blocks > 0) {
+		sfsp->f_blocks = new_blocks;
+		if (sfsp->f_bfree > new_blocks) sfsp->f_bfree = new_blocks;
+		if (sfsp->f_bavail > new_blocks) sfsp->f_bavail = new_blocks;
+		__atomic_fetch_add(&g_xnusu_hw_hits, 1, __ATOMIC_RELAXED);
+	}
+}
+
+void
+xnusu_hw_statfs64_override(proc_t p, struct statfs64 *sfsp)
+{
+	if (sfsp == NULL || sfsp->f_bsize == 0) {
+		return;
+	}
+	uint32_t tier = xnusu_k_hw_storage_tier_for_proc(p, sfsp->f_mntonname);
+	if (tier == 0) {
+		return;
+	}
+	uint64_t new_blocks = ((uint64_t)tier * 920000000ULL) / (uint64_t)sfsp->f_bsize;
+	if (new_blocks > 0) {
+		sfsp->f_blocks = new_blocks;
+		if (sfsp->f_bfree > new_blocks) sfsp->f_bfree = new_blocks;
+		if (sfsp->f_bavail > new_blocks) sfsp->f_bavail = new_blocks;
+		__atomic_fetch_add(&g_xnusu_hw_hits, 1, __ATOMIC_RELAXED);
+	}
+}
+
+/* ============================================================================
+ * Root-Hide zero-injection kernel layer (EnvCheck JB-01..JB-12, excl. JB-08)
+ * ============================================================================ */
+
+static void
+xnusu_k_rh_ls_mark_pid(int pid, bool enable)
+{
+	if (pid <= 0 || (uint32_t)pid >= XNUSU_K_CLK_PID_MAX) {
+		return;
+	}
+	uint32_t w = (uint32_t)pid >> 6;
+	uint64_t m = 1ULL << ((uint32_t)pid & 63u);
+	if (enable) {
+		__atomic_fetch_or(&g_xnusu_rh_ls_bits[w], m, __ATOMIC_RELEASE);
+	} else {
+		__atomic_fetch_and(&g_xnusu_rh_ls_bits[w], ~m, __ATOMIC_RELEASE);
+	}
+}
+
+static bool
+xnusu_k_rh_token_match(const char *pat, const char *sid, const char *exec_path, const char *comm)
+{
+	if (pat == NULL || pat[0] == '\0') {
+		return false;
+	}
+	size_t plen = strnlen(pat, XNUSU_K_RH_APP_MAX);
+	bool is_prefix = (plen > 1u && pat[plen - 1u] == '*');
+	size_t cmp = is_prefix ? plen - 1u : plen;
+	if (sid != NULL && sid[0] != '\0') {
+		if (is_prefix ? (strncmp(sid, pat, cmp) == 0) : (strcmp(sid, pat) == 0)) {
+			return true;
+		}
+	}
+	if (comm != NULL && comm[0] != '\0') {
+		if (is_prefix ? (strncmp(comm, pat, cmp) == 0) : (strcmp(comm, pat) == 0)) {
+			return true;
+		}
+	}
+	if (exec_path != NULL && exec_path[0] != '\0') {
+		const char *base = exec_path;
+		for (const char *q = exec_path; *q != '\0'; q++) {
+			if (*q == '/') {
+				base = q + 1;
+			}
+		}
+		if (is_prefix ? (strncmp(base, pat, cmp) == 0) : (strcmp(base, pat) == 0)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+xnusu_k_rh_app_allowed_locked(const xnusu_k_roothide_t *c, const char *sid,
+    const char *exec_path, const char *comm)
+{
+	bool in_list = false;
+	for (uint8_t i = 0; i < c->app_count && i < XNUSU_K_RH_MAX_APPS; i++) {
+		if (xnusu_k_rh_token_match(c->app_list[i], sid, exec_path, comm)) {
+			in_list = true;
+			break;
+		}
+	}
+	if (c->app_mode == XNUSU_K_RH_APPMODE_DENY) {
+		return in_list;
+	}
+	return !in_list;
+}
+
+static bool
+xnusu_k_rh_applies_to_proc(proc_t p, uint32_t need_flag)
+{
+	if (!xnusu_is_enabled() || p == NULL || p == kernproc) {
+		return false;
+	}
+	if (__atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0 ||
+	    (__atomic_load_n(&g_xnusu_rh_flags_fast, __ATOMIC_RELAXED) & need_flag) == 0) {
+		return false;
+	}
+	uint32_t rid = 0;
+	uint32_t ctx = xnusu_stealth_caller_ctx(p, &rid);
+	if ((ctx & XNUSU_K_CTX_EXEMPT) != 0 || (ctx & XNUSU_K_CTX_THIRD_PARTY) == 0) {
+		return false;
+	}
+	xnusu_k_caller_t caller;
+	xnusu_k_fill_caller(p, NULL, &caller);
+	char comm[MAXCOMLEN + 1];
+	memset(comm, 0, sizeof(comm));
+	proc_name(proc_pid(p), comm, (int)sizeof(comm));
+	bool apply = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	if (g_xnusu_rh_cfg.enabled && (g_xnusu_rh_cfg.flags & need_flag) != 0) {
+		apply = xnusu_k_rh_app_allowed_locked(&g_xnusu_rh_cfg,
+		    caller.signing_id, caller.exec_path, comm);
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	return apply;
+}
+
+static bool
+xnusu_k_path_eq_or_under(const char *path, const char *prefix)
+{
+	size_t n = strlen(prefix);
+	if (strncmp(path, prefix, n) != 0) {
+		return false;
+	}
+	return path[n] == '\0' || path[n] == '/';
+}
+
+static const char *const kXnusuRhBuiltinPaths[] = {
+	"/Applications/Cydia.app",
+	"/Applications/Sileo.app",
+	"/Applications/Zebra.app",
+	"/Applications/Installer.app",
+	"/Applications/Filza.app",
+	"/Applications/blackra1n.app",
+	"/Applications/FakeCarrier.app",
+	"/Applications/Icy.app",
+	"/Applications/IntelliScreen.app",
+	"/Applications/MxTube.app",
+	"/Applications/RockApp.app",
+	"/Applications/SBSettings.app",
+	"/Applications/WinterBoard.app",
+	"/Library/MobileSubstrate",
+	"/bin/bash",
+	"/usr/sbin/sshd",
+	"/usr/bin/ssh",
+	"/usr/libexec/ssh-keysign",
+	"/usr/libexec/sftp-server",
+	"/etc/apt",
+	"/private/etc/apt",
+	"/etc/ssh/sshd_config",
+	"/private/etc/ssh/sshd_config",
+	"/var/lib/apt",
+	"/private/var/lib/apt",
+	"/var/lib/dpkg",
+	"/private/var/lib/dpkg",
+	"/var/lib/cydia",
+	"/private/var/lib/cydia",
+	"/var/stash",
+	"/private/var/stash",
+	"/var/jb",
+	"/private/var/jb",
+	"/var/Liy",
+	"/private/var/Liy",
+	"/var/ulb",
+	"/private/var/ulb",
+	"/var/LIB",
+	"/private/var/LIB",
+	"/var/binpack",
+	"/private/var/binpack",
+};
+
+static bool
+xnusu_k_rh_is_builtin_path(const char *p)
+{
+	if (strnstr(p, "jbroot-", XNUSU_K_PATH_MAX) != NULL ||
+	    strnstr(p, ".jbroot", XNUSU_K_PATH_MAX) != NULL) {
+		return true;
+	}
+	/* Fast dispatch on first path component char to skip 99% of normal paths. */
+	char c1 = p[1];
+	if (c1 != 'A' && c1 != 'L' && c1 != 'b' && c1 != 'u' && c1 != 'e' && c1 != 'v' && c1 != 'p') {
+		return false;
+	}
+	if (c1 == 'p' && strncmp(p, "/private/", 9) != 0) {
+		return false;
+	}
+	size_t cnt = sizeof(kXnusuRhBuiltinPaths) / sizeof(kXnusuRhBuiltinPaths[0]);
+	for (size_t i = 0; i < cnt; i++) {
+		if (xnusu_k_path_eq_or_under(p, kXnusuRhBuiltinPaths[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static int
+xnusu_k_rh_check_vfs_path(const char *path, proc_t p)
+{
+	uint32_t f = __atomic_load_n(&g_xnusu_rh_flags_fast, __ATOMIC_RELAXED);
+	bool is_hosts = false;
+	bool is_builtin = false;
+	bool may_custom = false;
+	if ((f & XNUSU_K_RH_F_HIDE_HOSTS) != 0 &&
+	    (strcmp(path, "/etc/hosts") == 0 || strcmp(path, "/private/etc/hosts") == 0)) {
+		is_hosts = true;
+	}
+	if (!is_hosts && (f & XNUSU_K_RH_F_HIDE_PATHS) != 0) {
+		is_builtin = xnusu_k_rh_is_builtin_path(path);
+		if (!is_builtin && __atomic_load_n(&g_xnusu_rh_cpath_count, __ATOMIC_RELAXED) > 0) {
+			may_custom = true;
+		}
+	}
+	if (!is_hosts && !is_builtin && !may_custom) {
+		return 0;
+	}
+	uint32_t need = is_hosts ? XNUSU_K_RH_F_HIDE_HOSTS : XNUSU_K_RH_F_HIDE_PATHS;
+	if (!xnusu_k_rh_applies_to_proc(p, need)) {
+		return 0;
+	}
+	if (is_hosts) {
+		__atomic_fetch_add(&g_xnusu_rh_path_hits, 1, __ATOMIC_RELAXED);
+		return EACCES;
+	}
+	if (is_builtin) {
+		__atomic_fetch_add(&g_xnusu_rh_path_hits, 1, __ATOMIC_RELAXED);
+		return ENOENT;
+	}
+	bool hit = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	for (uint8_t i = 0; i < g_xnusu_rh_cfg.custom_path_count && i < XNUSU_K_RH_MAX_PATHS; i++) {
+		if (g_xnusu_rh_cfg.custom_paths[i][0] != '\0' &&
+		    xnusu_k_path_eq_or_under(path, g_xnusu_rh_cfg.custom_paths[i])) {
+			hit = true;
+			break;
+		}
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	if (hit) {
+		__atomic_fetch_add(&g_xnusu_rh_path_hits, 1, __ATOMIC_RELAXED);
+		return ENOENT;
+	}
+	return 0;
+}
+
+bool
+xnusu_rh_statfs_enabled(void)
+{
+	return __atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED) != 0 &&
+	    (__atomic_load_n(&g_xnusu_rh_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_RH_F_SSV_SNAPSHOT) != 0 &&
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) == 0;
+}
+
+bool
+xnusu_rh_should_hide_mount(proc_t p, const struct vfsstatfs *sp)
+{
+	if (sp == NULL || p == NULL || p == kernproc) {
+		return false;
+	}
+	if (__atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0 ||
+	    (__atomic_load_n(&g_xnusu_rh_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_RH_F_HIDE_MOUNTS) == 0) {
+		return false;
+	}
+	/* Never hide core root, devfs, or Data mountpoints. */
+	if (strcmp(sp->f_mntonname, "/") == 0 ||
+	    strcmp(sp->f_mntonname, "/dev") == 0 ||
+	    strcmp(sp->f_mntonname, "/private/var") == 0) {
+		return false;
+	}
+	bool anom = (strcmp(sp->f_fstypename, "bindfs") == 0 ||
+	    strcmp(sp->f_fstypename, "unionfs") == 0 ||
+	    strcmp(sp->f_fstypename, "overlay") == 0 ||
+	    strnstr(sp->f_mntonname, "/var/jb", sizeof(sp->f_mntonname)) != NULL ||
+	    strnstr(sp->f_mntonname, "jbroot", sizeof(sp->f_mntonname)) != NULL ||
+	    strnstr(sp->f_mntfromname, "jbroot", sizeof(sp->f_mntfromname)) != NULL ||
+	    strnstr(sp->f_mntfromname, "fakefs", sizeof(sp->f_mntfromname)) != NULL ||
+	    strnstr(sp->f_mntfromname, "ramdisk", sizeof(sp->f_mntfromname)) != NULL ||
+	    strnstr(sp->f_mntfromname, "/private/var/ngpu", sizeof(sp->f_mntfromname)) != NULL);
+	if (!anom) {
+		return false;
+	}
+	if (!xnusu_k_rh_applies_to_proc(p, XNUSU_K_RH_F_HIDE_MOUNTS)) {
+		return false;
+	}
+	__atomic_fetch_add(&g_xnusu_rh_mnt_hits, 1, __ATOMIC_RELAXED);
+	return true;
+}
+
+static bool
+xnusu_k_rh_copy_ssv_for_proc(proc_t p, char out_ssv[XNUSU_K_RH_SSV_MAX])
+{
+	if (!xnusu_rh_statfs_enabled()) {
+		return false;
+	}
+	if (!xnusu_k_rh_applies_to_proc(p, XNUSU_K_RH_F_SSV_SNAPSHOT)) {
+		return false;
+	}
+	bool ok = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	if (g_xnusu_rh_cfg.enabled &&
+	    (g_xnusu_rh_cfg.flags & XNUSU_K_RH_F_SSV_SNAPSHOT) != 0 &&
+	    g_xnusu_rh_cfg.ssv_snapshot_from[0] != '\0') {
+		strlcpy(out_ssv, g_xnusu_rh_cfg.ssv_snapshot_from, XNUSU_K_RH_SSV_MAX);
+		ok = true;
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	return ok;
+}
+
+void
+xnusu_rh_statfs_override(proc_t p, struct vfsstatfs *sfsp)
+{
+	if (sfsp == NULL || strcmp(sfsp->f_mntonname, "/") != 0) {
+		return;
+	}
+	char ssv[XNUSU_K_RH_SSV_MAX];
+	if (!xnusu_k_rh_copy_ssv_for_proc(p, ssv)) {
+		return;
+	}
+	strlcpy(sfsp->f_mntfromname, ssv, sizeof(sfsp->f_mntfromname));
+	sfsp->f_flags |= MNT_RDONLY;
+	__atomic_fetch_add(&g_xnusu_rh_mnt_hits, 1, __ATOMIC_RELAXED);
+}
+
+void
+xnusu_rh_statfs64_override(proc_t p, struct statfs64 *sfsp)
+{
+	if (sfsp == NULL || strcmp(sfsp->f_mntonname, "/") != 0) {
+		return;
+	}
+	char ssv[XNUSU_K_RH_SSV_MAX];
+	if (!xnusu_k_rh_copy_ssv_for_proc(p, ssv)) {
+		return;
+	}
+	strlcpy(sfsp->f_mntfromname, ssv, sizeof(sfsp->f_mntfromname));
+	sfsp->f_flags |= MNT_RDONLY;
+	__atomic_fetch_add(&g_xnusu_rh_mnt_hits, 1, __ATOMIC_RELAXED);
+}
+
+static bool
+xnusu_k_rh_eval_exec_target(proc_t p, vnode_t vp, off_t arch_offset,
+    const char *exec_path, uint32_t need_flag)
+{
+	if (!xnusu_is_enabled() || p == NULL || exec_path == NULL) {
+		return false;
+	}
+	if (__atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0 ||
+	    (__atomic_load_n(&g_xnusu_rh_flags_fast, __ATOMIC_RELAXED) & need_flag) == 0) {
+		return false;
+	}
+	if (strncmp(exec_path, XNUSU_K_CONTAINER_PRE, XNUSU_K_CONTAINER_PRE_LEN) != 0) {
+		return false;
+	}
+	if (strnstr(exec_path, "XnuSUManager.app/", XNUSU_K_PATH_MAX) != NULL) {
+		return false;
+	}
+	xnusu_k_caller_t caller;
+	xnusu_k_fill_caller(p, NULL, &caller);
+	if (caller.uid == 0) {
+		return false;
+	}
+	strlcpy(caller.exec_path, exec_path, sizeof(caller.exec_path));
+	if (vp != NULLVP) {
+		struct cs_blob *blob = csvnode_get_blob(vp, arch_offset);
+		if (blob != NULL) {
+			const char *sid = csblob_get_identity(blob);
+			if (sid != NULL) {
+				strlcpy(caller.signing_id, sid, sizeof(caller.signing_id));
+			}
+		}
+	}
+	bool exempt = false;
+	lck_rw_lock_shared(&g_xnusu_rw);
+	const xnusu_k_allow_rule_t *rule = xnusu_k_match_locked(&caller);
+	if (rule != NULL &&
+	    (rule->profile & (XNUSU_K_PROF_ROOT | XNUSU_K_PROF_MANAGER |
+	        XNUSU_K_PROF_NET_EXEMPT | XNUSU_K_PROF_PLATFORM_BIN)) != 0) {
+		exempt = true;
+	}
+	lck_rw_done(&g_xnusu_rw);
+	if (exempt) {
+		return false;
+	}
+	bool apply = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	if (g_xnusu_rh_cfg.enabled && (g_xnusu_rh_cfg.flags & need_flag) != 0) {
+		apply = xnusu_k_rh_app_allowed_locked(&g_xnusu_rh_cfg,
+		    caller.signing_id, exec_path, NULL);
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	return apply;
+}
+
+void
+xnusu_rh_on_exec(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path)
+{
+	if (!xnusu_is_enabled() || p == NULL) {
+		return;
+	}
+	int pid = proc_pid(p);
+	xnusu_k_rh_ls_mark_pid(pid, false);
+	if (xnusu_k_rh_eval_exec_target(p, vp, arch_offset, exec_path, XNUSU_K_RH_F_LS_GUARD)) {
+		xnusu_k_rh_ls_mark_pid(pid, true);
+	}
+}
+
+static bool
+xnusu_k_rh_env_is_bad(const char *e)
+{
+	if (strncmp(e, "DYLD_", 5) == 0 ||
+	    strncmp(e, "JB_ROOT_PATH=", 13) == 0 ||
+	    strncmp(e, "JBROOT=", 7) == 0 ||
+	    strncmp(e, "ROOTHIDE=", 9) == 0 ||
+	    strncmp(e, "_MSSafeMode=", 12) == 0 ||
+	    strncmp(e, "_SafeMode=", 10) == 0 ||
+	    strncmp(e, "THEOS=", 6) == 0 ||
+	    strncmp(e, "PROCURSUS=", 10) == 0 ||
+	    strncmp(e, "SSH_", 4) == 0) {
+		return true;
+	}
+	if (strncmp(e, "PATH=", 5) == 0 &&
+	    (strnstr(e, "/var/jb", 4096) != NULL || strnstr(e, "/procursus", 4096) != NULL)) {
+		return true;
+	}
+	return false;
+}
+
+void
+xnusu_rh_sanitize_exec_env(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path,
+    char *env_start, char *strendp, size_t *out_freed_bytes, int *out_removed_cnt)
+{
+	if (out_freed_bytes) *out_freed_bytes = 0;
+	if (out_removed_cnt) *out_removed_cnt = 0;
+	if (env_start == NULL || strendp == NULL || strendp <= env_start) {
+		return;
+	}
+	if (!xnusu_k_rh_eval_exec_target(p, vp, arch_offset, exec_path, XNUSU_K_RH_F_CLEAN_ENVIRON)) {
+		return;
+	}
+	char *rd = env_start;
+	char *wr = env_start;
+	int removed = 0;
+	while (rd < strendp) {
+		size_t slen = strnlen(rd, (size_t)(strendp - rd));
+		size_t step = slen + 1u;
+		if (rd + step > strendp) {
+			break;
+		}
+		if (xnusu_k_rh_env_is_bad(rd)) {
+			removed++;
+		} else {
+			if (wr != rd) {
+				memmove(wr, rd, step);
+			}
+			wr += step;
+		}
+		rd += step;
+	}
+	if (removed > 0) {
+		size_t freed = (size_t)(strendp - wr);
+		memset(wr, 0, freed);
+		if (out_freed_bytes) *out_freed_bytes = freed;
+		if (out_removed_cnt) *out_removed_cnt = removed;
+		__atomic_fetch_add(&g_xnusu_rh_env_hits, (uint64_t)removed, __ATOMIC_RELAXED);
+	}
+}
+
+bool
+xnusu_rh_mask_platform_binary_fast(proc_t p)
+{
+	if (!xnusu_is_enabled() || p == NULL || p == kernproc) {
+		return false;
+	}
+	if (__atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0 ||
+	    (__atomic_load_n(&g_xnusu_rh_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_RH_F_LS_GUARD) == 0) {
+		return false;
+	}
+	task_t t = proc_task(p);
+	if (t == TASK_NULL || task_get_platform_binary(t)) {
+		return false;
+	}
+	int pid = proc_pid(p);
+	if (pid <= 0 || (uint32_t)pid >= XNUSU_K_CLK_PID_MAX) {
+		return false;
+	}
+	uint32_t w = (uint32_t)pid >> 6;
+	uint64_t m = 1ULL << ((uint32_t)pid & 63u);
+	if ((__atomic_load_n(&g_xnusu_rh_ls_bits[w], __ATOMIC_ACQUIRE) & m) != 0) {
+		__atomic_fetch_add(&g_xnusu_rh_ls_hits, 1, __ATOMIC_RELAXED);
+		return true;
+	}
+	return false;
+}
+
+bool
+xnusu_rh_mask_platform_binary_dynamic(proc_t p)
+{
+	if (!xnusu_is_enabled() || p == NULL || p == kernproc) {
+		return false;
+	}
+	if (__atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0 ||
+	    (__atomic_load_n(&g_xnusu_rh_flags_fast, __ATOMIC_RELAXED) & XNUSU_K_RH_F_LS_GUARD) == 0) {
+		return false;
+	}
+	task_t t = proc_task(p);
+	if (t == TASK_NULL || task_get_platform_binary(t)) {
+		return false;
+	}
+	if (xnusu_proc_is_platform_binary(p)) {
+		return false;
+	}
+	if (xnusu_k_rh_applies_to_proc(p, XNUSU_K_RH_F_LS_GUARD)) {
+		__atomic_fetch_add(&g_xnusu_rh_ls_hits, 1, __ATOMIC_RELAXED);
+		return true;
+	}
+	return false;
+}
+
+bool
+xnusu_rh_strict_proc_deny(proc_t p)
+{
+	if (!xnusu_k_rh_applies_to_proc(p, XNUSU_K_RH_F_STRICT_PROC)) {
+		return false;
+	}
+	__atomic_fetch_add(&g_xnusu_hproc_hits, 1, __ATOMIC_RELAXED);
+	return true;
 }
 
 static bool
@@ -2132,6 +4287,269 @@ xnusu_ctl_send(kern_ctl_ref kctlref, u_int32_t unit, void *unitinfo, mbuf_t m, i
 		kfree_data(rx, frame_len);
 		return rerr;
 	}
+	case XNUSU_K_CMD_SET_PORTS: {
+		xnusu_k_ports_t *tmp = kalloc_data(sizeof(*tmp), Z_WAITOK);
+		if (tmp == NULL) {
+			rc = XNUSU_K_ERR_IO;
+			break;
+		}
+		uint16_t dec = xnusu_k_decode_ports(payload, plen, tmp);
+		if (dec != XNUSU_K_ERR_OK) {
+			kfree_data(tmp, sizeof(*tmp));
+			rc = dec;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			kfree_data(tmp, sizeof(*tmp));
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+		g_xnusu_ports = *tmp;
+		__atomic_store_n(&g_xnusu_port_count, tmp->rule_count, __ATOMIC_RELEASE);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		kfree_data(tmp, sizeof(*tmp));
+		rc = XNUSU_K_ERR_OK;
+		break;
+	}
+	case XNUSU_K_CMD_GET_PORTS: {
+		uint8_t *enc = NULL;
+		size_t enc_len = 0;
+		lck_rw_lock_shared(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_shared(&g_xnusu_stealth_rw);
+		uint16_t erc = xnusu_k_encode_ports_locked(&enc, &enc_len);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		if (erc != XNUSU_K_ERR_OK) {
+			rc = erc;
+			break;
+		}
+		errno_t rerr = xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, enc, (uint32_t)enc_len);
+		kfree_data(enc, enc_len);
+		kfree_data(rx, frame_len);
+		return rerr;
+	}
+	case XNUSU_K_CMD_SET_HIDE_PROCS: {
+		xnusu_k_hprocs_t *tmp = kalloc_data(sizeof(*tmp), Z_WAITOK);
+		if (tmp == NULL) {
+			rc = XNUSU_K_ERR_IO;
+			break;
+		}
+		uint16_t dec = xnusu_k_decode_hprocs(payload, plen, tmp);
+		if (dec != XNUSU_K_ERR_OK) {
+			kfree_data(tmp, sizeof(*tmp));
+			rc = dec;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			kfree_data(tmp, sizeof(*tmp));
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+		g_xnusu_hprocs = *tmp;
+		__atomic_store_n(&g_xnusu_hproc_count, tmp->rule_count, __ATOMIC_RELEASE);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		kfree_data(tmp, sizeof(*tmp));
+		rc = XNUSU_K_ERR_OK;
+		break;
+	}
+	case XNUSU_K_CMD_GET_HIDE_PROCS: {
+		uint8_t *enc = NULL;
+		size_t enc_len = 0;
+		lck_rw_lock_shared(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_shared(&g_xnusu_stealth_rw);
+		uint16_t erc = xnusu_k_encode_hprocs_locked(&enc, &enc_len);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		if (erc != XNUSU_K_ERR_OK) {
+			rc = erc;
+			break;
+		}
+		errno_t rerr = xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, enc, (uint32_t)enc_len);
+		kfree_data(enc, enc_len);
+		kfree_data(rx, frame_len);
+		return rerr;
+	}
+	case XNUSU_K_CMD_SET_HIDE_SYSCTL: {
+		xnusu_k_hsys_t *tmp = kalloc_data(sizeof(*tmp), Z_WAITOK);
+		if (tmp == NULL) {
+			rc = XNUSU_K_ERR_IO;
+			break;
+		}
+		uint16_t dec = xnusu_k_decode_hsys(payload, plen, tmp);
+		if (dec != XNUSU_K_ERR_OK) {
+			kfree_data(tmp, sizeof(*tmp));
+			rc = dec;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			kfree_data(tmp, sizeof(*tmp));
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+		g_xnusu_hsys = *tmp;
+		__atomic_store_n(&g_xnusu_hsys_count, tmp->rule_count, __ATOMIC_RELEASE);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		kfree_data(tmp, sizeof(*tmp));
+		rc = XNUSU_K_ERR_OK;
+		break;
+	}
+	case XNUSU_K_CMD_GET_HIDE_SYSCTL: {
+		uint8_t *enc = NULL;
+		size_t enc_len = 0;
+		lck_rw_lock_shared(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_shared(&g_xnusu_stealth_rw);
+		uint16_t erc = xnusu_k_encode_hsys_locked(&enc, &enc_len);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		if (erc != XNUSU_K_ERR_OK) {
+			rc = erc;
+			break;
+		}
+		errno_t rerr = xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, enc, (uint32_t)enc_len);
+		kfree_data(enc, enc_len);
+		kfree_data(rx, frame_len);
+		return rerr;
+	}
+	case XNUSU_K_CMD_SET_HWSPOOF: {
+		xnusu_k_hw_spoof_t *tmp = kalloc_data(sizeof(*tmp), Z_WAITOK);
+		if (tmp == NULL) {
+			rc = XNUSU_K_ERR_IO;
+			break;
+		}
+		uint16_t dec = xnusu_k_decode_hw(payload, plen, tmp);
+		if (dec != XNUSU_K_ERR_OK) {
+			kfree_data(tmp, sizeof(*tmp));
+			rc = dec;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			kfree_data(tmp, sizeof(*tmp));
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+		g_xnusu_hw_cfg = *tmp;
+		__atomic_store_n(&g_xnusu_hw_enabled, tmp->enabled ? 1u : 0u, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_xnusu_hw_flags_fast, tmp->enabled ? tmp->flags : 0u, __ATOMIC_RELEASE);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		kfree_data(tmp, sizeof(*tmp));
+		rc = XNUSU_K_ERR_OK;
+		break;
+	}
+	case XNUSU_K_CMD_GET_HWSPOOF: {
+		uint8_t *enc = NULL;
+		size_t enc_len = 0;
+		lck_rw_lock_shared(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_shared(&g_xnusu_stealth_rw);
+		uint16_t erc = xnusu_k_encode_hw_locked(&enc, &enc_len);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		if (erc != XNUSU_K_ERR_OK) {
+			rc = erc;
+			break;
+		}
+		errno_t rerr = xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, enc, (uint32_t)enc_len);
+		kfree_data(enc, enc_len);
+		kfree_data(rx, frame_len);
+		return rerr;
+	}
+	case XNUSU_K_CMD_SET_ROOTHIDE: {
+		xnusu_k_roothide_t *tmp = kalloc_data(sizeof(*tmp), Z_WAITOK);
+		if (tmp == NULL) {
+			rc = XNUSU_K_ERR_IO;
+			break;
+		}
+		uint16_t dec = xnusu_k_decode_rh(payload, plen, tmp);
+		if (dec != XNUSU_K_ERR_OK) {
+			kfree_data(tmp, sizeof(*tmp));
+			rc = dec;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			kfree_data(tmp, sizeof(*tmp));
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+		g_xnusu_rh_cfg = *tmp;
+		__atomic_store_n(&g_xnusu_rh_enabled, tmp->enabled ? 1u : 0u, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_xnusu_rh_flags_fast, tmp->enabled ? tmp->flags : 0u, __ATOMIC_RELEASE);
+		__atomic_store_n(&g_xnusu_rh_cpath_count, tmp->enabled ? (uint32_t)tmp->custom_path_count : 0u, __ATOMIC_RELEASE);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		kfree_data(tmp, sizeof(*tmp));
+		rc = XNUSU_K_ERR_OK;
+		break;
+	}
+	case XNUSU_K_CMD_GET_ROOTHIDE: {
+		uint8_t *enc = NULL;
+		size_t enc_len = 0;
+		lck_rw_lock_shared(&g_xnusu_rw);
+		if (!xnusu_k_is_admin_locked(&caller)) {
+			lck_rw_done(&g_xnusu_rw);
+			__atomic_fetch_add(&g_xnusu_denies, 1, __ATOMIC_RELAXED);
+			rc = XNUSU_K_ERR_DENIED;
+			break;
+		}
+		lck_rw_lock_shared(&g_xnusu_stealth_rw);
+		uint16_t erc = xnusu_k_encode_rh_locked(&enc, &enc_len);
+		lck_rw_done(&g_xnusu_stealth_rw);
+		lck_rw_done(&g_xnusu_rw);
+		if (erc != XNUSU_K_ERR_OK) {
+			rc = erc;
+			break;
+		}
+		errno_t rerr = xnusu_k_reply(kctlref, unit, cmd, XNUSU_K_ERR_OK, seq, enc, (uint32_t)enc_len);
+		kfree_data(enc, enc_len);
+		kfree_data(rx, frame_len);
+		return rerr;
+	}
 	case XNUSU_K_CMD_SET_ALLOWLIST: {
 		xnusu_k_policy_t *tmp = kalloc_data(sizeof(*tmp), Z_WAITOK);
 		if (tmp == NULL) {
@@ -2237,6 +4655,7 @@ xnusu_ctl_send(kern_ctl_ref kctlref, u_int32_t unit, void *unitinfo, mbuf_t m, i
 			g_xnusu_safe_reason = 0;
 			g_xnusu_boot_attempts = 0;
 		}
+		__atomic_store_n(&g_xnusu_stealth_safe, g_xnusu_safe_active, __ATOMIC_RELEASE);
 		if (caller.uid != 0) {
 			g_xnusu_manual_safe_active = g_xnusu_safe_active;
 			g_xnusu_manual_safe_reason = g_xnusu_safe_active ? 1u : 0u;
@@ -2623,6 +5042,12 @@ xnusu_ctl_send(kern_ctl_ref kctlref, u_int32_t unit, void *unitinfo, mbuf_t m, i
 				}
 			}
 			xnusu_k_free_push(flist, &fcount, 24u, g_xnusu_rpc_done[dslot].data, g_xnusu_rpc_done[dslot].data_len);
+			if (g_xnusu_rpc_done[dslot].transfer_id != 0 &&
+			    g_xnusu_blob_dn.active &&
+			    g_xnusu_blob_dn.transfer_id == g_xnusu_rpc_done[dslot].transfer_id) {
+				xnusu_k_free_push(flist, &fcount, 24u, g_xnusu_blob_dn.buf, g_xnusu_blob_dn.total_len);
+				memset(&g_xnusu_blob_dn, 0, sizeof(g_xnusu_blob_dn));
+			}
 		}
 		xnusu_k_rpc_done_t *d = &g_xnusu_rpc_done[dslot];
 		memset(d, 0, sizeof(*d));
@@ -2908,6 +5333,7 @@ xnusu_kernel_init(void)
 	if (xnusu_k_boot_safe()) {
 		g_xnusu_safe_active = 1;
 		g_xnusu_safe_reason = 2;
+		__atomic_store_n(&g_xnusu_stealth_safe, 1u, __ATOMIC_RELEASE);
 	}
 	struct kern_ctl_reg reg;
 	memset(&reg, 0, sizeof(reg));
@@ -3147,8 +5573,85 @@ xnusu_boot_preload_from_disk(void *process, uint64_t scratch)
 	g_xnusu_boot_preloaded = 1u;
 	lck_rw_done(&g_xnusu_rw);
 
-	printf("xnusu: preloaded boot policy rules=%u ovl=%u tweaks=%u\n",
-	    tmp_pol->rule_count, tmp_ovl->rule_count, tmp_twk->rule_count);
+	/* Optionally preload stealth rule tables when present (missing files stay empty). */
+	uint8_t *pbuf = NULL;
+	size_t plen_b = 0;
+	if (xnusu_k_boot_read_file(p, scratch, XNUSU_K_PORTS_FILE, XNUSU_K_MAX_PAYLOAD, &pbuf, &plen_b) == 0) {
+		xnusu_k_ports_t *tmp_p = kalloc_data(sizeof(*tmp_p), Z_WAITOK);
+		if (tmp_p != NULL) {
+			if (xnusu_k_decode_ports(pbuf, plen_b, tmp_p) == XNUSU_K_ERR_OK) {
+				lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+				g_xnusu_ports = *tmp_p;
+				__atomic_store_n(&g_xnusu_port_count, tmp_p->rule_count, __ATOMIC_RELEASE);
+				lck_rw_done(&g_xnusu_stealth_rw);
+			}
+			kfree_data(tmp_p, sizeof(*tmp_p));
+		}
+		kfree_data(pbuf, plen_b);
+	}
+	if (xnusu_k_boot_read_file(p, scratch, XNUSU_K_HPROCS_FILE, XNUSU_K_MAX_PAYLOAD, &pbuf, &plen_b) == 0) {
+		xnusu_k_hprocs_t *tmp_hp = kalloc_data(sizeof(*tmp_hp), Z_WAITOK);
+		if (tmp_hp != NULL) {
+			if (xnusu_k_decode_hprocs(pbuf, plen_b, tmp_hp) == XNUSU_K_ERR_OK) {
+				lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+				g_xnusu_hprocs = *tmp_hp;
+				__atomic_store_n(&g_xnusu_hproc_count, tmp_hp->rule_count, __ATOMIC_RELEASE);
+				lck_rw_done(&g_xnusu_stealth_rw);
+			}
+			kfree_data(tmp_hp, sizeof(*tmp_hp));
+		}
+		kfree_data(pbuf, plen_b);
+	}
+	if (xnusu_k_boot_read_file(p, scratch, XNUSU_K_HSYS_FILE, XNUSU_K_MAX_PAYLOAD, &pbuf, &plen_b) == 0) {
+		xnusu_k_hsys_t *tmp_hs = kalloc_data(sizeof(*tmp_hs), Z_WAITOK);
+		if (tmp_hs != NULL) {
+			if (xnusu_k_decode_hsys(pbuf, plen_b, tmp_hs) == XNUSU_K_ERR_OK) {
+				lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+				g_xnusu_hsys = *tmp_hs;
+				__atomic_store_n(&g_xnusu_hsys_count, tmp_hs->rule_count, __ATOMIC_RELEASE);
+				lck_rw_done(&g_xnusu_stealth_rw);
+			}
+			kfree_data(tmp_hs, sizeof(*tmp_hs));
+		}
+		kfree_data(pbuf, plen_b);
+	}
+	if (xnusu_k_boot_read_file(p, scratch, XNUSU_K_HW_FILE, XNUSU_K_MAX_PAYLOAD, &pbuf, &plen_b) == 0) {
+		xnusu_k_hw_spoof_t *tmp_hw = kalloc_data(sizeof(*tmp_hw), Z_WAITOK);
+		if (tmp_hw != NULL) {
+			if (xnusu_k_decode_hw(pbuf, plen_b, tmp_hw) == XNUSU_K_ERR_OK) {
+				lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+				g_xnusu_hw_cfg = *tmp_hw;
+				__atomic_store_n(&g_xnusu_hw_enabled, tmp_hw->enabled ? 1u : 0u, __ATOMIC_RELEASE);
+				__atomic_store_n(&g_xnusu_hw_flags_fast, tmp_hw->enabled ? tmp_hw->flags : 0u, __ATOMIC_RELEASE);
+				lck_rw_done(&g_xnusu_stealth_rw);
+			}
+			kfree_data(tmp_hw, sizeof(*tmp_hw));
+		}
+		kfree_data(pbuf, plen_b);
+	}
+	if (xnusu_k_boot_read_file(p, scratch, XNUSU_K_RH_FILE, XNUSU_K_MAX_PAYLOAD, &pbuf, &plen_b) == 0) {
+		xnusu_k_roothide_t *tmp_rh = kalloc_data(sizeof(*tmp_rh), Z_WAITOK);
+		if (tmp_rh != NULL) {
+			if (xnusu_k_decode_rh(pbuf, plen_b, tmp_rh) == XNUSU_K_ERR_OK) {
+				lck_rw_lock_exclusive(&g_xnusu_stealth_rw);
+				g_xnusu_rh_cfg = *tmp_rh;
+				__atomic_store_n(&g_xnusu_rh_enabled, tmp_rh->enabled ? 1u : 0u, __ATOMIC_RELEASE);
+				__atomic_store_n(&g_xnusu_rh_flags_fast, tmp_rh->enabled ? tmp_rh->flags : 0u, __ATOMIC_RELEASE);
+				__atomic_store_n(&g_xnusu_rh_cpath_count, tmp_rh->enabled ? (uint32_t)tmp_rh->custom_path_count : 0u, __ATOMIC_RELEASE);
+				lck_rw_done(&g_xnusu_stealth_rw);
+			}
+			kfree_data(tmp_rh, sizeof(*tmp_rh));
+		}
+		kfree_data(pbuf, plen_b);
+	}
+
+	printf("xnusu: preloaded boot policy rules=%u ovl=%u tweaks=%u ports=%u hprocs=%u hsys=%u hw=%u rh=%u\n",
+	    tmp_pol->rule_count, tmp_ovl->rule_count, tmp_twk->rule_count,
+	    __atomic_load_n(&g_xnusu_port_count, __ATOMIC_RELAXED),
+	    __atomic_load_n(&g_xnusu_hproc_count, __ATOMIC_RELAXED),
+	    __atomic_load_n(&g_xnusu_hsys_count, __ATOMIC_RELAXED),
+	    __atomic_load_n(&g_xnusu_hw_enabled, __ATOMIC_RELAXED),
+	    __atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED));
 	kfree_data(tmp_pol, sizeof(*tmp_pol));
 	kfree_data(tmp_ovl, sizeof(*tmp_ovl));
 	kfree_data(tmp_twk, sizeof(*tmp_twk));
@@ -3168,7 +5671,7 @@ xnusu_k_format_diag(char *buf, size_t cap)
 	    "en=%d pre=%u safe=%u rules=%u tweaks=%u ovl=%u injects=%llu "
 	    "exec=%llu/%llu bnull=%llu sb_exec=%llu/%llu r=%u had=%u v=%u add=%u p=%s sid=%s "
 	    "amfi=%llu/%llu sb_amfi=%llu/%llu r=%u allow=%u err=%d in=0x%llx out=0x%llx p=%s sid=%s "
-	    "hdeny=%llu sb_hdeny=%llu hp=%s",
+	    "hdeny=%llu sb_hdeny=%llu hp=%s ports=%u hprocs=%u hsys=%u phit=%llu prhit=%llu shit=%llu hw=%u hwhit=%llu clktrap=%llu rh=%u rphit=%llu rmhit=%llu rehit=%llu rlshit=%llu",
 	    xnusu_is_enabled() ? 1 : 0, g_xnusu_boot_preloaded, g_xnusu_safe_active,
 	    g_xnusu_policy.rule_count, g_xnusu_tweaks.rule_count, g_xnusu_overlays.rule_count,
 	    (unsigned long long)g_xnusu_injects,
@@ -3184,7 +5687,21 @@ xnusu_k_format_diag(char *buf, size_t cap)
 	    (unsigned long long)g_xnusu_diag.sb_amfi_in, (unsigned long long)g_xnusu_diag.sb_amfi_out,
 	    g_xnusu_diag.sb_amfi_path, g_xnusu_diag.sb_amfi_sid,
 	    (unsigned long long)g_xnusu_diag.hidden_denies, (unsigned long long)g_xnusu_diag.sb_hidden_denies,
-	    g_xnusu_diag.sb_hidden_path);
+	    g_xnusu_diag.sb_hidden_path,
+	    __atomic_load_n(&g_xnusu_port_count, __ATOMIC_RELAXED),
+	    __atomic_load_n(&g_xnusu_hproc_count, __ATOMIC_RELAXED),
+	    __atomic_load_n(&g_xnusu_hsys_count, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_port_hits, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_hproc_hits, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_hsys_hits, __ATOMIC_RELAXED),
+	    __atomic_load_n(&g_xnusu_hw_enabled, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_hw_hits, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_clk_traps, __ATOMIC_RELAXED),
+	    __atomic_load_n(&g_xnusu_rh_enabled, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_rh_path_hits, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_rh_mnt_hits, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_rh_env_hits, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&g_xnusu_rh_ls_hits, __ATOMIC_RELAXED));
 	if (n < 0) {
 		return -1;
 	}
@@ -3230,5 +5747,68 @@ sysctl_unixnu_xnusu_diag SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_xnusu_diag,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
     sysctl_unixnu_xnusu_diag, "A", "XnuSU exec/AMFI/hidden diagnostic summary");
+
+static int
+sysctl_unixnu_hw_gpu_profile SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	if (!xnusu_is_enabled() ||
+	    __atomic_load_n(&g_xnusu_hw_enabled, __ATOMIC_RELAXED) == 0 ||
+	    __atomic_load_n(&g_xnusu_stealth_safe, __ATOMIC_RELAXED) != 0) {
+		return ENOENT;
+	}
+	proc_t p = current_proc();
+	uint32_t rid = 0;
+	uint32_t ctx = xnusu_stealth_caller_ctx(p, &rid);
+	if ((ctx & XNUSU_K_CTX_EXEMPT) != 0) {
+		return ENOENT;
+	}
+	xnusu_k_caller_t caller;
+	xnusu_k_fill_caller(p, NULL, &caller);
+	char comm[32];
+	memset(comm, 0, sizeof(comm));
+	proc_name(proc_pid(p), comm, (int)sizeof(comm));
+
+	xnusu_k_gpu_profile_t prof;
+	memset(&prof, 0, sizeof(prof));
+	bool active = false;
+	lck_rw_lock_shared(&g_xnusu_stealth_rw);
+	const xnusu_k_hw_spoof_t *c = &g_xnusu_hw_cfg;
+	if (c->enabled &&
+	    xnusu_k_stealth_scope_ok(c->scope, c->target_rule_id, ctx, rid)) {
+		prof.version = 1u;
+		if ((c->flags & XNUSU_K_HW_F_GPU_NAME) != 0 && c->gpu_name[0]) {
+			prof.flags |= 1u;
+			strlcpy(prof.gpu_name, c->gpu_name, sizeof(prof.gpu_name));
+			strlcpy(prof.gpu_product, c->gpu_product[0] ? c->gpu_product : c->gpu_name, sizeof(prof.gpu_product));
+			strlcpy(prof.gpu_vendor, c->gpu_vendor[0] ? c->gpu_vendor : "Apple", sizeof(prof.gpu_vendor));
+			active = true;
+		}
+		if ((c->flags & XNUSU_K_HW_F_GPU_FAMILY) != 0 && c->gpu_family >= 2u && c->gpu_family <= 10u) {
+			for (uint32_t i = 0; i < c->gpu_family_app_count && i < XNUSU_K_HW_MAX_GPU_APPS; i++) {
+				const char *pat = c->gpu_family_apps[i];
+				if (!pat[0]) continue;
+				if (strcmp(pat, "*") == 0 ||
+				    (caller.signing_id[0] && strcmp(pat, caller.signing_id) == 0) ||
+				    (comm[0] && strcmp(pat, comm) == 0)) {
+					prof.flags |= 2u;
+					prof.max_apple_family = c->gpu_family;
+					active = true;
+					break;
+				}
+			}
+		}
+	}
+	lck_rw_done(&g_xnusu_stealth_rw);
+	if (!active) {
+		return ENOENT;
+	}
+	__atomic_fetch_add(&g_xnusu_hw_hits, 1, __ATOMIC_RELAXED);
+	return SYSCTL_OUT(req, &prof, sizeof(prof));
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_hw_gpu_profile,
+    CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, 0, 0,
+    sysctl_unixnu_hw_gpu_profile, "S", "XnuSU per-caller hardware GPU profile");
 
 #endif /* !XNU_TARGET_OS_OSX */

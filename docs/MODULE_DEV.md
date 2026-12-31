@@ -271,6 +271,7 @@ $SSH "sysctl -n kern.unixnu_xnusu_diag"
   - `/.safe_mode`
   - `/usr/lib/XnuSULoader.dylib`
   - `/modules`、`/modules/`、`/modules/*`
+  - `/moddata/<valid-mod-id>/config.json`（只读；`mac_vfs.c` 仍限制写操作仅 `uid=0`）
   - 含 `//`、`/../`、`/./`、末尾 `/.` 或 `/..` 的路径一律拒绝；对 `allowlist.bin`、`xnusud.log` 等其他路径均返回 `ENOENT`。
 - **零文件日志原则**：被注入进程（尤其沙箱/系统服务）不得假设可写文件日志；诊断请用 `os_log` 或内存状态。
 
@@ -337,8 +338,9 @@ $SSH "sysctl -n kern.unixnu_xnusu_diag"
 | `tweak` | `1 << 2` | 允许命中 `XSTF` 过滤表时插入 `XnuSULoader.dylib` |
 | `full-fs` | `1 << 3` | 显式放宽沙箱文件访问限制（按需开启） |
 | `no-sandbox` | `1 << 4` | 显式 MACF 沙箱豁免（谨慎使用） |
-| `platform` | `1 << 5` | **协议预留位，当前内核尚未消费** |
+| `platform` | `1 << 5` | 仅限 `--mode cdhash` 规则；在 `csops(CS_OPS_STATUS)` 中置 `CS_PLATFORM_BINARY` |
 | `manager` | `1 << 6` | 允许通过 `org.unixnu.xnusu` 调用管理命令（如 `XnuSUManager.app`），默认不授予 `root`/`no-sandbox` |
+| `net-exempt` | `1 << 7` | 豁免内核动态隐身表（端口/进程/`sysctl` 隐藏） |
 
 未指定 `--profile` 时默认 `XNUSU_PROF_DEFAULT_ROOT`（即 `root,module`）。开发纯 Tweak 插件时**请仅给 `module,tweak` 或 `tweak`**，遵循最小权限原则。
 
@@ -372,6 +374,11 @@ xnusu restore <in.json>             # 恢复配置（保留已有 manager 规则
 xnusu bugreport <out.zip>           # 打包诊断包（diag/summary/health/backup/log）
 xnusu respring                      # 向 SpringBoard 发 SIGTERM
 xnusu reboot                        # 触发整机重启
+
+xnusu port {list|add|del|clear}     # 动态端口隐藏规则（ports.bin / kctl 25..26）
+xnusu proc {list|add|del|clear}     # 动态进程隐藏规则（hideprocs.bin / kctl 27..28）
+xnusu sysctl {list|add|del|clear}   # 动态 sysctl 隐藏规则（hidesysctl.bin / kctl 29..30）
+xnusu stealth status                # 查看三张隐身规则表与命中计数
 
 xnusu overlay list           # 磁盘/规则视图
 xnusu tweak list             # 过滤规则视图
@@ -454,13 +461,17 @@ ev=2 k=2 pid=30 r=0 e=1 p=/System/Library/CoreServices/SpringBoard.app/SpringBoa
 | `had` / `v` / `add` | 已有 `DYLD_INSERT_LIBRARIES` / loader vnode 检查通过 / 成功写入环境变量 |
 | `amfi=A/B` / `sb_amfi=A/B` | AMFI 放行检查次数 / 命中次数，`in`/`out` 为标志掩码（如 `0xff`） |
 | `hdeny` / `sb_hdeny` / `hp` | 隐藏目录被拒次数 / `SpringBoard` 被拒次数 / 最近一次被拒路径 |
+| `ports` / `hprocs` / `hsys` | 内核当前生效的端口 / 进程 / `sysctl` 隐身规则数 |
+| `phit` / `prhit` / `shit` | 端口 / 进程 / `sysctl` 隐身规则累计命中次数 |
+| `hw` / `hwhit` / `clktrap` | 硬件伪装启用状态（`0`/`1`）、内核硬件覆写累计命中次数及 ARM64 时钟寄存器（`CNTFRQ_EL0`/`CNTVCT_EL0`）仿真 trap 次数 |
+| `rh` / `rphit` / `rmhit` / `rehit` / `rlshit` | Root 隐藏启用状态（`0`/`1`）及路径隐藏、挂载/SSV 对齐、环境变量清洗、`LSWorkspace` 平台标志遮蔽累计命中次数 |
 | `ev=seq k=kind pid=... r=... e=... p=... s=...` | 最近 `12` 条内核事件环：`k=1` exec、`k=2` amfi、`k=3` hdeny、`k=4` manager 动作 |
 
 ### 9.2 常见故障排查表
 
 | 现象 | 根因定位 | 处理方法 |
 | --- | --- | --- |
-| 冷启后首次 `SpringBoard` 未注入，`ev=1 k=1 pid=1 r=2 s=` 且 `sb_exec=1/0` | `FIX-43` 已证实的启动时序现象：即使 `pre=1`，冷启首个 `SpringBoard`（如 `PID 30`）执行时 `csvnode_get_blob()` 可能为 `NULL`，导致身份无法匹配 | `xnusud` 已内置防漏护栏：检测到 `sb_exec=1/0` 或 `injects=0` 时自动执行一次 `SIGTERM` 重启 `SpringBoard`；新进程会恢复 `injects=1 sb_exec=2/1 r=0 v=1 add=1` |
+| 冷启后首次 `SpringBoard` 未注入，`ev=1 k=1 pid=1 r=2 s=` 且 `sb_exec=1/0` | `FIX-43` 已证实的启动时序现象：即使 `pre=1`，冷启首个 `SpringBoard`（如 `PID 30`）执行时 `csvnode_get_blob()` 可能为 `NULL`，导致身份无法匹配 | `xnusud` 已内置防漏护栏：检测到 `sb_exec=1/0` 或 `injects=0` 时（即使 `SpringBoard` 启动晚于 `sync_tv`）每 boot 自动执行一次 `SIGTERM` 重启 `SpringBoard`（由 `var/run/sb-restarted` 防循环）；新进程恢复 `injects=1 sb_exec=2/1 r=0 v=1 add=1` |
 | `sb_exec` 显示 `r=3` | 目标在 `allowlist` 中存在，但缺少 `tweak` 位 | `xnusu allow add ... --profile module,tweak`（或按需补 `tweak`） |
 | `sb_exec` 显示 `r=4` | 目标有 `tweak` 授权，但未命中任何启用模块的 `tweaks/*.plist` | 检查 `plist` 是否为标准 XML、`Filter.Bundles`/`Executables` 拼写及 `<64 B` 限制，并用 `xnusu kernel tweaks` 核对 |
 | `xnusu kernel tweaks` 有规则，但 Tweak 构造函数未执行 | dylib 与 plist 不同名、未按 `16 KiB` 页签名、架构缺少 `arm64e`、或 `.tweak-manifest.plist` 未更新 | 核验 `codesign --verify --strict` 和 `lipo -info`；执行 `xnusu module enable <id>` 重建 manifest；临时用 `XNUSU_LOADER_DEBUG=1` 启动目标进程查看 `dlerror()` |

@@ -127,6 +127,102 @@ int xnusu_decode_tweaks(const uint8_t *buf, size_t len, xnusu_tweak_table_t *out
 int xnusu_encode_recovery_state(const xnusu_recovery_state_t *st, uint8_t **out_buf, size_t *out_len);
 int xnusu_decode_recovery_state(const uint8_t *buf, size_t len, xnusu_recovery_state_t *out_st);
 
+int xnusu_encode_ports(const xnusu_port_table_t *tbl, uint8_t **out_buf, size_t *out_len);
+int xnusu_decode_ports(const uint8_t *buf, size_t len, xnusu_port_table_t *out_tbl);
+
+int xnusu_encode_hide_procs(const xnusu_hide_proc_table_t *tbl, uint8_t **out_buf, size_t *out_len);
+int xnusu_decode_hide_procs(const uint8_t *buf, size_t len, xnusu_hide_proc_table_t *out_tbl);
+
+int xnusu_encode_hide_sysctls(const xnusu_hide_sysctl_table_t *tbl, uint8_t **out_buf, size_t *out_len);
+int xnusu_decode_hide_sysctls(const uint8_t *buf, size_t len, xnusu_hide_sysctl_table_t *out_tbl);
+int xnusu_encode_hw_spoof(const xnusu_hw_spoof_cfg_t *cfg, uint8_t **out_buf, size_t *out_len);
+int xnusu_decode_hw_spoof(const uint8_t *buf, size_t len, xnusu_hw_spoof_cfg_t *out_cfg);
+int xnusu_encode_roothide(const xnusu_roothide_cfg_t *cfg, uint8_t **out_buf, size_t *out_len);
+int xnusu_decode_roothide(const uint8_t *buf, size_t len, xnusu_roothide_cfg_t *out_cfg);
+
+/* --- stealth.c --- */
+bool xnusu_is_loopback_v4(const uint8_t ip[4]);
+bool xnusu_is_loopback_v6(const uint8_t ip[16]);
+bool xnusu_sysctl_name_valid(const char *name);
+bool xnusu_is_third_party_app_path(const char *exec_path);
+
+void xnusu_port_init(xnusu_port_table_t *tbl);
+int  xnusu_port_validate_rule(const xnusu_port_rule_t *rule);
+int  xnusu_port_add_rule(xnusu_port_table_t *tbl, const xnusu_port_rule_t *rule);
+int  xnusu_port_remove_index(xnusu_port_table_t *tbl, uint32_t idx);
+int  xnusu_port_remove_module(xnusu_port_table_t *tbl, const char *module_id);
+bool xnusu_port_table_matches(
+    const xnusu_port_table_t *tbl,
+    bool safe_mode,
+    bool caller_exempt,
+    bool caller_third_party,
+    uint32_t caller_rule_id,
+    uint8_t proto,
+    uint16_t port_host,
+    bool is_v6,
+    const uint8_t addr_bytes[16]);
+
+void xnusu_hide_proc_init(xnusu_hide_proc_table_t *tbl);
+int  xnusu_hide_proc_validate_rule(const xnusu_hide_proc_rule_t *rule);
+int  xnusu_hide_proc_add_rule(xnusu_hide_proc_table_t *tbl, const xnusu_hide_proc_rule_t *rule);
+int  xnusu_hide_proc_remove_index(xnusu_hide_proc_table_t *tbl, uint32_t idx);
+int  xnusu_hide_proc_remove_module(xnusu_hide_proc_table_t *tbl, const char *module_id);
+bool xnusu_hide_proc_table_matches(
+    const xnusu_hide_proc_table_t *tbl,
+    bool safe_mode,
+    bool caller_exempt,
+    bool caller_third_party,
+    uint32_t caller_rule_id,
+    uint32_t target_pid,
+    const char *target_comm);
+
+void xnusu_hide_sysctl_init(xnusu_hide_sysctl_table_t *tbl);
+int  xnusu_hide_sysctl_validate_rule(const xnusu_hide_sysctl_rule_t *rule);
+int  xnusu_hide_sysctl_add_rule(xnusu_hide_sysctl_table_t *tbl, const xnusu_hide_sysctl_rule_t *rule);
+int  xnusu_hide_sysctl_remove_index(xnusu_hide_sysctl_table_t *tbl, uint32_t idx);
+int  xnusu_hide_sysctl_remove_module(xnusu_hide_sysctl_table_t *tbl, const char *module_id);
+bool xnusu_hide_sysctl_table_matches(
+    const xnusu_hide_sysctl_table_t *tbl,
+    bool safe_mode,
+    bool caller_exempt,
+    bool caller_third_party,
+    uint32_t caller_rule_id,
+    const char *sysctl_name);
+
+int xnusu_port_cfg_parse_json(
+    const char *json,
+    size_t len,
+    const char *module_id,
+    bool *out_enabled,
+    xnusu_port_table_t *out_tbl);
+
+/* --- hw_spoof.c --- */
+void xnusu_hw_spoof_init(xnusu_hw_spoof_cfg_t *cfg);
+size_t xnusu_hw_preset_count(void);
+const xnusu_hw_preset_t *xnusu_hw_preset_at(size_t idx);
+const xnusu_hw_preset_t *xnusu_hw_preset_find(const char *preset_id_or_machine);
+int  xnusu_hw_spoof_apply_preset(xnusu_hw_spoof_cfg_t *cfg, const char *preset_id_or_machine);
+int  xnusu_hw_spoof_validate(const xnusu_hw_spoof_cfg_t *cfg);
+int  xnusu_hw_spoof_add_gpu_app(xnusu_hw_spoof_cfg_t *cfg, const char *app_id);
+int  xnusu_hw_spoof_del_gpu_app(xnusu_hw_spoof_cfg_t *cfg, const char *app_id);
+bool xnusu_hw_spoof_gpu_app_matches(const xnusu_hw_spoof_cfg_t *cfg, const char *signing_id, const char *comm);
+int  xnusu_hw_spoof_parse_json(const char *json, size_t len, const char *module_id, xnusu_hw_spoof_cfg_t *out_cfg);
+int  xnusu_hw_spoof_format_json(const xnusu_hw_spoof_cfg_t *cfg, char *out, size_t cap);
+
+/* --- root_hide.c --- */
+void xnusu_roothide_init(xnusu_roothide_cfg_t *cfg);
+void xnusu_roothide_init_default(xnusu_roothide_cfg_t *cfg);
+int  xnusu_roothide_validate(const xnusu_roothide_cfg_t *cfg);
+int  xnusu_roothide_add_app(xnusu_roothide_cfg_t *cfg, const char *app_id);
+int  xnusu_roothide_del_app(xnusu_roothide_cfg_t *cfg, const char *app_id);
+int  xnusu_roothide_add_path(xnusu_roothide_cfg_t *cfg, const char *abs_path);
+int  xnusu_roothide_del_path(xnusu_roothide_cfg_t *cfg, const char *abs_path);
+bool xnusu_roothide_matches_app(const xnusu_roothide_cfg_t *cfg,
+                                const char *bundle_or_sid,
+                                const char *exec_path,
+                                const char *comm);
+const char *const *xnusu_roothide_default_procs(size_t *out_count);
+
 /* --- zip.c --- */
 typedef struct {
     char     name[XNUSU_PATH_MAX];

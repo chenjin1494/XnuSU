@@ -1,0 +1,7 @@
+id=root-hide
+name=Root 隐藏 (Root Hide)
+version=1.0.0
+versionCode=1
+author=UniXNU
+description=零目标注入 Root 隐藏模块，覆盖 EnvCheck JB-01..12（不含 JB-08）与 OS-01：内核路径隐身、挂载/SSV快照对齐、环境变量清洗、LSWorkspace 平台标志收口、高危进程隐藏与按应用模式控制。
+webroot=webroot/index.html

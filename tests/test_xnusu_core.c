@@ -479,6 +479,221 @@ static void test_macho_info_validation(void) {
     assert(xnusu_macho_validate_tweak(buf, sizeof(buf), true, err, sizeof(err)) != XNUSU_ERR_OK);
 }
 
+static void test_stealth_and_platform_caps(void) {
+    /* 1. PLATFORM_BIN strictly requires XNUSU_MATCH_CDHASH. */
+    xnusu_allow_rule_t r;
+    memset(&r, 0, sizeof(r));
+    r.rule_id = 9;
+    r.enabled = 1;
+    r.match_mode = XNUSU_MATCH_SIGNING_ID;
+    r.profile = XNUSU_PROF_PLATFORM_BIN | XNUSU_PROF_NET_EXEMPT;
+    strcpy(r.exec_path, "/usr/bin/tool");
+    strcpy(r.signing_id, "com.example.tool");
+    assert(xnusu_policy_validate_rule(&r) == XNUSU_ERR_INVALID);
+    r.match_mode = XNUSU_MATCH_CDHASH;
+    r.cdhash[0] = 0xab;
+    assert(xnusu_policy_validate_rule(&r) == XNUSU_ERR_OK);
+
+    /* 2. Port rules: IPv4 loopback, IPv6 ::1, ::ffff:127.0.0.1, proto, scope, exempt, safe_mode. */
+    xnusu_port_table_t pt;
+    xnusu_port_init(&pt);
+    xnusu_port_rule_t pr;
+    memset(&pr, 0, sizeof(pr));
+    pr.enabled = 1;
+    pr.proto = XNUSU_PROTO_BOTH;
+    pr.addr_scope = XNUSU_ADDR_LOOPBACK;
+    pr.scope = XNUSU_STEALTH_ALL_NON_EXEMPT;
+    pr.port_start = 2222;
+    pr.port_end = 2225;
+    strcpy(pr.module_id, "port-hide");
+    assert(xnusu_port_add_rule(&pt, &pr) == XNUSU_ERR_OK);
+
+    uint8_t lo4[16] = { 127, 0, 0, 1 };
+    uint8_t lan4[16] = { 192, 168, 1, 5 };
+    uint8_t lo6[16] = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+    uint8_t v4m[16] = { 0,0,0,0,0,0,0,0,0,0,0xff,0xff,127,0,0,1 };
+    assert(xnusu_port_table_matches(&pt, false, false, false, 0, XNUSU_PROTO_TCP, 2222, false, lo4));
+    assert(xnusu_port_table_matches(&pt, false, false, false, 0, XNUSU_PROTO_UDP, 2225, true, lo6));
+    assert(xnusu_port_table_matches(&pt, false, false, false, 0, XNUSU_PROTO_TCP, 2223, true, v4m));
+    assert(!xnusu_port_table_matches(&pt, false, false, false, 0, XNUSU_PROTO_TCP, 2222, false, lan4));
+    assert(!xnusu_port_table_matches(&pt, false, false, false, 0, XNUSU_PROTO_TCP, 8099, false, lo4));
+    assert(!xnusu_port_table_matches(&pt, false, true, false, 0, XNUSU_PROTO_TCP, 2222, false, lo4));
+    assert(!xnusu_port_table_matches(&pt, true, false, false, 0, XNUSU_PROTO_TCP, 2222, false, lo4));
+
+    uint8_t *enc = NULL;
+    size_t elen = 0;
+    assert(xnusu_encode_ports(&pt, &enc, &elen) == XNUSU_ERR_OK);
+    xnusu_port_table_t pt2;
+    assert(xnusu_decode_ports(enc, elen, &pt2) == XNUSU_ERR_OK);
+    assert(pt2.rule_count == 1 && pt2.rules[0].port_start == 2222 && pt2.rules[0].port_end == 2225);
+    enc[elen - 1] ^= 0x01;
+    assert(xnusu_decode_ports(enc, elen, &pt2) == XNUSU_ERR_INVALID);
+    free(enc);
+
+    /* 3. Process hiding rules + roundtrip. */
+    xnusu_hide_proc_table_t hp;
+    xnusu_hide_proc_init(&hp);
+    xnusu_hide_proc_rule_t hpr;
+    memset(&hpr, 0, sizeof(hpr));
+    hpr.enabled = 1;
+    hpr.match_pid = 0;
+    hpr.scope = XNUSU_STEALTH_THIRD_PARTY;
+    strcpy(hpr.comm, "unixnu-dropbear");
+    strcpy(hpr.module_id, "cli");
+    assert(xnusu_hide_proc_add_rule(&hp, &hpr) == XNUSU_ERR_OK);
+    assert(xnusu_hide_proc_table_matches(&hp, false, false, true, 0, 123, "unixnu-dropbear"));
+    assert(!xnusu_hide_proc_table_matches(&hp, false, false, false, 0, 123, "unixnu-dropbear"));
+    assert(!xnusu_hide_proc_table_matches(&hp, false, true, true, 0, 123, "unixnu-dropbear"));
+    assert(xnusu_encode_hide_procs(&hp, &enc, &elen) == XNUSU_ERR_OK);
+    xnusu_hide_proc_table_t hp2;
+    assert(xnusu_decode_hide_procs(enc, elen, &hp2) == XNUSU_ERR_OK && hp2.rule_count == 1);
+    free(enc);
+
+    /* 4. Sysctl hiding rules (dot-boundary prefix) + roundtrip. */
+    xnusu_hide_sysctl_table_t hs;
+    xnusu_hide_sysctl_init(&hs);
+    xnusu_hide_sysctl_rule_t hsr;
+    memset(&hsr, 0, sizeof(hsr));
+    hsr.enabled = 1;
+    hsr.is_prefix = 1;
+    hsr.scope = XNUSU_STEALTH_ALL_NON_EXEMPT;
+    strcpy(hsr.name, "kern.unixnu");
+    assert(xnusu_hide_sysctl_add_rule(&hs, &hsr) == XNUSU_ERR_OK);
+    assert(xnusu_hide_sysctl_table_matches(&hs, false, false, false, 0, "kern.unixnu"));
+    assert(xnusu_hide_sysctl_table_matches(&hs, false, false, false, 0, "kern.unixnu.diag"));
+    assert(!xnusu_hide_sysctl_table_matches(&hs, false, false, false, 0, "kern.unixnux"));
+    assert(!xnusu_sysctl_name_valid("kern..bad"));
+    assert(xnusu_encode_hide_sysctls(&hs, &enc, &elen) == XNUSU_ERR_OK);
+    xnusu_hide_sysctl_table_t hs2;
+    assert(xnusu_decode_hide_sysctls(enc, elen, &hs2) == XNUSU_ERR_OK && hs2.rule_count == 1);
+    free(enc);
+
+    /* 5. port-hide JSON config parser (single ports + spans + disabled + invalid). */
+    const char *cfg_json = "{\"enabled\":true,\"proto\":\"both\",\"addr_scope\":\"loopback\",\"scope\":\"all\",\"ports\":[22,2222,\"8000-8005\"]}";
+    bool en = false;
+    xnusu_port_table_t jtbl;
+    assert(xnusu_port_cfg_parse_json(cfg_json, strlen(cfg_json), "port-hide", &en, &jtbl) == XNUSU_ERR_OK);
+    assert(en && jtbl.rule_count == 3);
+    assert(jtbl.rules[2].port_start == 8000 && jtbl.rules[2].port_end == 8005);
+    const char *cfg_off = "{\"enabled\":false,\"ports\":[22]}";
+    assert(xnusu_port_cfg_parse_json(cfg_off, strlen(cfg_off), "port-hide", &en, &jtbl) == XNUSU_ERR_OK);
+    assert(!en && jtbl.rule_count == 0);
+    const char *cfg_bad = "{\"enabled\":true,\"ports\":[\"99999\"]}";
+    assert(xnusu_port_cfg_parse_json(cfg_bad, strlen(cfg_bad), "port-hide", &en, &jtbl) == XNUSU_ERR_INVALID);
+}
+
+static void test_hw_spoof_presets_and_codec(void) {
+    assert(xnusu_hw_preset_count() >= 8u);
+    for (size_t i = 0; i < xnusu_hw_preset_count(); i++) {
+        const xnusu_hw_preset_t *p = xnusu_hw_preset_at(i);
+        assert(p != NULL && p->preset_id[0] && p->hw_machine[0]);
+        xnusu_hw_spoof_cfg_t cfg;
+        xnusu_hw_spoof_init(&cfg);
+        cfg.enabled = 1;
+        assert(xnusu_hw_spoof_apply_preset(&cfg, p->preset_id) == XNUSU_ERR_OK);
+        assert(xnusu_hw_spoof_validate(&cfg) == XNUSU_ERR_OK);
+    }
+
+    xnusu_hw_spoof_cfg_t cfg;
+    xnusu_hw_spoof_init(&cfg);
+    cfg.enabled = 1;
+    assert(xnusu_hw_spoof_apply_preset(&cfg, "iPad17,3") == XNUSU_ERR_OK);
+    assert(strcmp(cfg.hw_machine, "iPad17,3") == 0);
+    assert(strcmp(cfg.hw_model, "J820AP") == 0);
+    assert(cfg.ncpu == 9 && cfg.p_cores == 3 && cfg.e_cores == 6);
+    assert(cfg.gpu_family == 10);
+    assert((cfg.flags & XNUSU_HW_F_GPU_NAME) != 0);
+    assert((cfg.flags & XNUSU_HW_F_GPU_FAMILY) == 0);
+    assert((cfg.flags & XNUSU_HW_F_STORAGE_TIER) == 0);
+
+    cfg.flags |= XNUSU_HW_F_GPU_FAMILY;
+    assert(xnusu_hw_spoof_add_gpu_app(&cfg, "com.unixnu.iOSEnvCheck") == XNUSU_ERR_OK);
+    assert(xnusu_hw_spoof_gpu_app_matches(&cfg, "com.unixnu.iOSEnvCheck", "iOSEnvCheck"));
+    assert(!xnusu_hw_spoof_gpu_app_matches(&cfg, "com.miHoYo.hkrpg", "hkrpg"));
+
+    /* Binary container roundtrip + tamper rejection. */
+    uint8_t *enc = NULL;
+    size_t elen = 0;
+    assert(xnusu_encode_hw_spoof(&cfg, &enc, &elen) == XNUSU_ERR_OK);
+    xnusu_hw_spoof_cfg_t dec;
+    assert(xnusu_decode_hw_spoof(enc, elen, &dec) == XNUSU_ERR_OK);
+    assert(dec.enabled == 1 && dec.ncpu == 9 && strcmp(dec.gpu_name, "Apple M5 GPU") == 0);
+    assert(dec.gpu_family_app_count == 1 && strcmp(dec.gpu_family_apps[0], "com.unixnu.iOSEnvCheck") == 0);
+    enc[elen - 1] ^= 0x80;
+    assert(xnusu_decode_hw_spoof(enc, elen, &dec) == XNUSU_ERR_INVALID);
+    free(enc);
+
+    /* JSON format -> parse roundtrip + invalid rejection. */
+    char jbuf[4096];
+    assert(xnusu_hw_spoof_format_json(&cfg, jbuf, sizeof(jbuf)) == XNUSU_ERR_OK);
+    xnusu_hw_spoof_cfg_t jcfg;
+    assert(xnusu_hw_spoof_parse_json(jbuf, strlen(jbuf), "hw-spoof", &jcfg) == XNUSU_ERR_OK);
+    assert(jcfg.enabled == 1 && jcfg.ncpu == 9 && jcfg.gpu_family_app_count == 1);
+    assert(strcmp(jcfg.gpu_name, "Apple M5 GPU") == 0);
+
+    const char *bad_cpu = "{\"enabled\":true,\"preset\":\"ipad17_3_m5\",\"ncpu\":9,\"p_cores\":5,\"e_cores\":3}";
+    assert(xnusu_hw_spoof_parse_json(bad_cpu, strlen(bad_cpu), "hw-spoof", &jcfg) == XNUSU_ERR_INVALID);
+    assert(xnusu_hw_spoof_del_gpu_app(&cfg, "com.unixnu.iOSEnvCheck") == XNUSU_ERR_OK);
+    assert(!xnusu_hw_spoof_gpu_app_matches(&cfg, "com.unixnu.iOSEnvCheck", "iOSEnvCheck"));
+}
+
+static void test_roothide_codec_and_matching(void) {
+    xnusu_roothide_cfg_t rh;
+    xnusu_roothide_init_default(&rh);
+    assert(rh.enabled == 1);
+    assert(rh.app_mode == XNUSU_RH_APPMODE_ALL_THIRD_PARTY);
+    assert((rh.flags & XNUSU_RH_F_HIDE_PATHS) != 0);
+    assert((rh.flags & XNUSU_RH_F_HIDE_MOUNTS) != 0);
+    assert((rh.flags & XNUSU_RH_F_SSV_SNAPSHOT) != 0);
+    assert((rh.flags & XNUSU_RH_F_CLEAN_ENVIRON) != 0);
+    assert((rh.flags & XNUSU_RH_F_LS_GUARD) != 0);
+    assert((rh.flags & XNUSU_RH_F_HIDE_HOSTS) == 0);
+    assert((rh.flags & XNUSU_RH_F_STRICT_PROC) == 0);
+    assert(xnusu_roothide_validate(&rh) == XNUSU_ERR_OK);
+
+    /* ALL_THIRD_PARTY: app_list acts as exclusion allowlist. */
+    assert(xnusu_roothide_matches_app(&rh, "com.unixnu.iOSEnvCheck", "/private/var/containers/Bundle/Application/1/iOSEnvCheck.app/iOSEnvCheck", "iOSEnvCheck"));
+    assert(xnusu_roothide_add_app(&rh, "com.unixnu.iOSEnvCheck") == XNUSU_ERR_OK);
+    assert(!xnusu_roothide_matches_app(&rh, "com.unixnu.iOSEnvCheck", NULL, "iOSEnvCheck"));
+    assert(xnusu_roothide_matches_app(&rh, "com.tencent.xin", NULL, "WeChat"));
+
+    /* DENYLIST_ONLY: only listed apps match (including prefix wildcard). */
+    rh.app_mode = XNUSU_RH_APPMODE_DENYLIST_ONLY;
+    assert(xnusu_roothide_matches_app(&rh, "com.unixnu.iOSEnvCheck", NULL, "iOSEnvCheck"));
+    assert(!xnusu_roothide_matches_app(&rh, "com.tencent.xin", NULL, "WeChat"));
+    assert(xnusu_roothide_add_app(&rh, "com.tencent.*") == XNUSU_ERR_OK);
+    assert(xnusu_roothide_matches_app(&rh, "com.tencent.xin", NULL, "WeChat"));
+
+    /* Custom path validation: reject root / critical dirs / traversal. */
+    assert(xnusu_roothide_add_path(&rh, "/private/var/mobile/secret/") == XNUSU_ERR_OK);
+    assert(rh.custom_path_count == 1 && strcmp(rh.custom_paths[0], "/private/var/mobile/secret") == 0);
+    assert(xnusu_roothide_add_path(&rh, "/System") == XNUSU_ERR_INVALID);
+    assert(xnusu_roothide_add_path(&rh, "/var/../etc") == XNUSU_ERR_INVALID);
+    assert(xnusu_roothide_add_path(&rh, "relative/path") == XNUSU_ERR_INVALID);
+
+    /* XSRH container roundtrip + tamper rejection. */
+    uint8_t *enc = NULL;
+    size_t elen = 0;
+    assert(xnusu_encode_roothide(&rh, &enc, &elen) == XNUSU_ERR_OK);
+    assert(elen == XNUSU_FILE_HDR_BYTES + 6352u);
+    xnusu_roothide_cfg_t dec;
+    assert(xnusu_decode_roothide(enc, elen, &dec) == XNUSU_ERR_OK);
+    assert(dec.enabled == 1 && dec.app_mode == XNUSU_RH_APPMODE_DENYLIST_ONLY);
+    assert(dec.app_count == 2 && dec.custom_path_count == 1);
+    assert(strcmp(dec.custom_paths[0], "/private/var/mobile/secret") == 0);
+    enc[elen - 1] ^= 0x40;
+    assert(xnusu_decode_roothide(enc, elen, &dec) == XNUSU_ERR_INVALID);
+    free(enc);
+
+    /* Reject bad SSV snapshot prefix. */
+    snprintf(rh.ssv_snapshot_from, sizeof(rh.ssv_snapshot_from), "/dev/disk5s1");
+    assert(xnusu_roothide_validate(&rh) == XNUSU_ERR_INVALID);
+
+    size_t pcnt = 0;
+    const char *const *procs = xnusu_roothide_default_procs(&pcnt);
+    assert(procs != NULL && pcnt == 12u);
+}
+
 int main(void) {
     test_sha256_and_protocol();
     test_path_validation();
@@ -488,6 +703,9 @@ int main(void) {
     test_config_roundtrip_and_tamper();
     test_zip_and_update_json();
     test_macho_info_validation();
+    test_stealth_and_platform_caps();
+    test_hw_spoof_presets_and_codec();
+    test_roothide_codec_and_matching();
     puts("XNUSU CORE UNIT TESTS: PASS");
     return 0;
 }

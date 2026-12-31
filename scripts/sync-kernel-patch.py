@@ -5,6 +5,7 @@ and exact anchors in xnu-work (without mutating xnu-work permanently).
 """
 from __future__ import annotations
 
+import argparse
 import difflib
 from pathlib import Path
 
@@ -48,6 +49,15 @@ def new_file_diff(path: str, content: str) -> str:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--xnu-dir", type=Path, default=XNU_WORK,
+                    help="Unpatched XNU source root (read-only)")
+    ap.add_argument("--out", type=Path, default=PATCH_OUT,
+                    help="Output patch path (defaults to UniXNU-sheng/patches/xnu-12377/sheng-xnusu.patch)")
+    args = ap.parse_args()
+    xnu_dir = args.xnu_dir.resolve()
+    patch_out = args.out.resolve()
+
     inc_text = INC_SRC.read_text(encoding="utf-8")
     if not inc_text.endswith("\n"):
         inc_text += "\n"
@@ -61,7 +71,7 @@ def main() -> None:
 
     # 1. bsd/kern/bsd_init.c
     p = "bsd/kern/bsd_init.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "#if KCTL_TEST\n\tkctl_test_init();\n#endif /* KCTL_TEST */\n",
@@ -83,7 +93,7 @@ def main() -> None:
 
     # 2. bsd/kern/appsync_trust.inc
     p = "bsd/kern/appsync_trust.inc"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "\t} else if (strncmp(path, \"/var/containers/Bundle/Application/.sysdata-apps/\", 49) == 0) {\n"
@@ -155,7 +165,7 @@ def main() -> None:
 
     # 3. bsd/kern/ubc_subr.c
     p = "bsd/kern/ubc_subr.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "\tuint32_t appsync_enabled = 0, jb_enabled = 0;\n"
@@ -177,7 +187,7 @@ def main() -> None:
 
     # 4. bsd/kern/kern_exec.c (default zero injection for XnuSU)
     p = "bsd/kern/kern_exec.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "\t\t\t\t\t\tif (vnode_lookup(kJbTweakLoader, 0, &tlsvp, imgp->ip_vfs_context) == 0) {\n"
@@ -219,6 +229,23 @@ def main() -> None:
         "\t\t\t\t}\n"
         "\t\t\t}\n"
         "\t\t}\n"
+        "\t\t{\n"
+        "\t\t\textern void xnusu_hw_clock_on_exec(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path);\n"
+        "\t\t\txnusu_hw_clock_on_exec(current_proc(), imgp->ip_vp, (off_t)imgp->ip_arch_offset, exec_path);\n"
+        "\t\t\textern void xnusu_rh_on_exec(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path);\n"
+        "\t\t\txnusu_rh_on_exec(current_proc(), imgp->ip_vp, (off_t)imgp->ip_arch_offset, exec_path);\n"
+        "\t\t\tif (jb_tweak_path == NULL && want_insert == NULL) {\n"
+        "\t\t\t\textern void xnusu_rh_sanitize_exec_env(proc_t p, vnode_t vp, off_t arch_offset, const char *exec_path, char *env_start, char *strendp, size_t *out_freed_bytes, int *out_removed_cnt);\n"
+        "\t\t\t\tsize_t xfreed = 0;\n"
+        "\t\t\t\tint xrem = 0;\n"
+        "\t\t\t\txnusu_rh_sanitize_exec_env(current_proc(), imgp->ip_vp, (off_t)imgp->ip_arch_offset, exec_path, imgp->ip_endargv, imgp->ip_strendp, &xfreed, &xrem);\n"
+        "\t\t\t\tif (xrem > 0) {\n"
+        "\t\t\t\t\timgp->ip_strendp -= xfreed;\n"
+        "\t\t\t\t\timgp->ip_argspace += (int)(xfreed + (size_t)xrem * new_ptr_size);\n"
+        "\t\t\t\t\timgp->ip_envc -= xrem;\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
         "#endif /* XNU_TARGET_OS_OSX */\n",
         p,
     )
@@ -252,7 +279,7 @@ def main() -> None:
 
     # 4b. bsd/kern/kern_exit.c (auto-reclaim exited process sessions)
     p = "bsd/kern/kern_exit.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "#if CONFIG_DTRACE\n\tdtrace_proc_exit(p);\n#endif\n",
@@ -269,16 +296,17 @@ def main() -> None:
 
     # 5. bsd/vfs/vfs_lookup.c
     p = "bsd/vfs/vfs_lookup.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "#if !XNU_TARGET_OS_OSX\n\tunixnu_jb_rewrite_pnbuf(ndp, ctx, p);\n#endif\n",
         "#if !XNU_TARGET_OS_OSX\n"
         "\tunixnu_jb_rewrite_pnbuf(ndp, ctx, p);\n"
         "\t{\n"
-        "\t\textern bool xnusu_vfs_rewrite_pnbuf(struct nameidata *ndp, vfs_context_t ctx, proc_t p);\n"
-        "\t\tif (xnusu_vfs_rewrite_pnbuf(ndp, ctx, p)) {\n"
-        "\t\t\terror = ENOENT;\n"
+        "\t\textern int xnusu_vfs_rewrite_pnbuf_err(struct nameidata *ndp, vfs_context_t ctx, proc_t p);\n"
+        "\t\tint xerr = xnusu_vfs_rewrite_pnbuf_err(ndp, ctx, p);\n"
+        "\t\tif (xerr != 0) {\n"
+        "\t\t\terror = xerr;\n"
         "\t\t\tgoto error_out;\n"
         "\t\t}\n"
         "\t}\n"
@@ -289,7 +317,7 @@ def main() -> None:
 
     # 6. security/mac_base.c
     p = "security/mac_base.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "\t\t\t\tif (jb_amfi != 0) {\n\t\t\t\t\tallow = true;\n\t\t\t\t}\n\t\t\t}\n",
@@ -344,7 +372,7 @@ def main() -> None:
 
     # 7. security/mac_file.c
     p = "security/mac_file.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "static bool\nunixnu_jb_fg_is_jb(struct fileglob *fg)\n{\n"
@@ -388,7 +416,7 @@ def main() -> None:
 
     # 8. security/mac_vfs.c
     p = "security/mac_vfs.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "static bool\nunixnu_jb_vnode_is_jb(struct vnode *vp)\n{\n"
@@ -563,7 +591,7 @@ def main() -> None:
 
     # 9. bsd/kern/kern_control.c (exact org.unixnu.xnusu socket identity match helpers)
     p = "bsd/kern/kern_control.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "        kcsi->kcsi_unit = kcb->sac.sc_unit;\n"
@@ -612,18 +640,46 @@ def main() -> None:
 
     # 10. security/mac_socket.c (allowlist XNUSU_PROF_MANAGER -> org.unixnu.xnusu only)
     p = "security/mac_socket.c"
-    old = (XNU_WORK / p).read_text(encoding="utf-8")
+    old = (xnu_dir / p).read_text(encoding="utf-8")
     new = replace_once(
         old,
         "#include <security/mac_internal.h>\n",
         "#include <security/mac_internal.h>\n\n"
         "#if !XNU_TARGET_OS_OSX\n"
+        "#include <netinet/in.h>\n"
         "#include <sys/kern_control.h>\n"
         "extern uint32_t xnusu_get_ctl_id(void);\n"
         "extern kern_ctl_ref xnusu_get_ctl_ref(void);\n"
         "extern bool xnusu_proc_is_manager(proc_t p);\n"
         "extern bool ctl_socket_matches_kctl_id(struct socket *so, const struct sockaddr *sa, uint32_t ctl_id);\n"
         "extern bool ctl_socket_matches_kctl_ref(struct socket *so, kern_ctl_ref ref);\n"
+        "extern bool xnusu_net_should_hide_port(proc_t p, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);\n"
+        "static bool\n"
+        "xnusu_mac_hide_sockaddr(struct socket *so, const struct sockaddr *sa)\n"
+        "{\n"
+        "\tif (so == NULL || sa == NULL) {\n"
+        "\t\treturn false;\n"
+        "\t}\n"
+        "\tuint8_t proto = 0;\n"
+        "\tif (so->so_type == SOCK_STREAM) {\n"
+        "\t\tproto = 1u;\n"
+        "\t} else if (so->so_type == SOCK_DGRAM) {\n"
+        "\t\tproto = 2u;\n"
+        "\t} else {\n"
+        "\t\treturn false;\n"
+        "\t}\n"
+        "\tif (sa->sa_family == AF_INET && sa->sa_len >= sizeof(struct sockaddr_in)) {\n"
+        "\t\tstruct sockaddr_in sin;\n"
+        "\t\tmemcpy(&sin, sa, sizeof(sin));\n"
+        "\t\treturn xnusu_net_should_hide_port(current_proc(), proto, ntohs(sin.sin_port), false, &sin.sin_addr);\n"
+        "\t}\n"
+        "\tif (sa->sa_family == AF_INET6 && sa->sa_len >= sizeof(struct sockaddr_in6)) {\n"
+        "\t\tstruct sockaddr_in6 sin6;\n"
+        "\t\tmemcpy(&sin6, sa, sizeof(sin6));\n"
+        "\t\treturn xnusu_net_should_hide_port(current_proc(), proto, ntohs(sin6.sin6_port), true, &sin6.sin6_addr);\n"
+        "\t}\n"
+        "\treturn false;\n"
+        "}\n"
         "#endif\n",
         p,
     )
@@ -644,6 +700,9 @@ def main() -> None:
         "\t\t\terror = 0;\n"
         "\t\t}\n"
         "\t}\n"
+        "\tif (error == 0 && xnusu_mac_hide_sockaddr(so, sockaddr)) {\n"
+        "\t\terror = ECONNREFUSED;\n"
+        "\t}\n"
         "#endif\n"
         "\treturn error;\n",
         p,
@@ -700,6 +759,10 @@ def main() -> None:
         "\t\t    xnusu_proc_is_manager(current_proc())) {\n"
         "\t\t\terror = 0;\n"
         "\t\t}\n"
+        "\t}\n"
+        "\tif (error == 0 && sockaddr != NULL && so->so_type == SOCK_DGRAM &&\n"
+        "\t    xnusu_mac_hide_sockaddr(so, sockaddr)) {\n"
+        "\t\terror = ECONNREFUSED;\n"
         "\t}\n"
         "#endif\n"
         "\treturn error;\n",
@@ -707,8 +770,832 @@ def main() -> None:
     )
     chunks.append(unified(p, old, new))
 
-    PATCH_OUT.write_text("".join(chunks), encoding="utf-8")
-    print(f"Wrote {PATCH_OUT} ({PATCH_OUT.stat().st_size} bytes)")
+    # 11. bsd/netinet/in_pcblist.c (filter hidden ports from get_pcblist_n)
+    p = "bsd/netinet/in_pcblist.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "\tlck_rw_lock_exclusive(&pcbinfo->ipi_lock);\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\textern bool xnusu_net_should_hide_inpcb(uint32_t ctx_flags, uint32_t rule_id, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);\n"
+        "\tuint32_t xnusu_rid = 0;\n"
+        "\tuint32_t xnusu_ctx = xnusu_stealth_caller_ctx(current_proc(), &xnusu_rid);\n"
+        "#endif\n"
+        "\tlck_rw_lock_exclusive(&pcbinfo->ipi_lock);\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\t\t\tinpcb_to_xinpcb_n(inp, xi);\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\t\t{\n"
+        "\t\t\t\tuint8_t xproto = (proto == IPPROTO_TCP) ? 1u : ((proto == IPPROTO_UDP) ? 2u : 0u);\n"
+        "\t\t\t\tbool xv6 = (inp->inp_vflag & INP_IPV6) != 0;\n"
+        "\t\t\t\tconst void *xaddr = xv6 ? (const void *)&inp->in6p_laddr : (const void *)&inp->inp_laddr;\n"
+        "\t\t\t\tif (xproto != 0 && xnusu_net_should_hide_inpcb(xnusu_ctx, xnusu_rid, xproto, ntohs(inp->inp_lport), xv6, xaddr)) {\n"
+        "\t\t\t\t\tcontinue;\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "#endif\n"
+        "\t\t\tinpcb_to_xinpcb_n(inp, xi);\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 12. bsd/netinet/tcp_subr.c (filter hidden ports from tcp_pcblist & tcp_pcblist64)
+    p = "bsd/netinet/tcp_subr.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "tcp_pcblist SYSCTL_HANDLER_ARGS\n"
+        "{\n"
+        "#pragma unused(oidp, arg1, arg2)\n"
+        "\tint error, i = 0, n, sz;\n"
+        "\tstruct inpcb **inp_list;\n"
+        "\tinp_gen_t gencnt;\n"
+        "\tstruct xinpgen xig;\n\n"
+        "\t/*\n"
+        "\t * The process of preparing the TCB list is too time-consuming and\n"
+        "\t * resource-intensive to repeat twice on every request.\n"
+        "\t */\n"
+        "\tlck_rw_lock_shared(&tcbinfo.ipi_lock);\n",
+        "tcp_pcblist SYSCTL_HANDLER_ARGS\n"
+        "{\n"
+        "#pragma unused(oidp, arg1, arg2)\n"
+        "\tint error, i = 0, n, sz;\n"
+        "\tstruct inpcb **inp_list;\n"
+        "\tinp_gen_t gencnt;\n"
+        "\tstruct xinpgen xig;\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\textern bool xnusu_net_should_hide_inpcb(uint32_t ctx_flags, uint32_t rule_id, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);\n"
+        "\tuint32_t xnusu_rid = 0;\n"
+        "\tuint32_t xnusu_ctx = xnusu_stealth_caller_ctx(current_proc(), &xnusu_rid);\n"
+        "#endif\n\n"
+        "\t/*\n"
+        "\t * The process of preparing the TCB list is too time-consuming and\n"
+        "\t * resource-intensive to repeat twice on every request.\n"
+        "\t */\n"
+        "\tlck_rw_lock_shared(&tcbinfo.ipi_lock);\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\t\tinpcb_to_compat(inp, &xt.xt_inp);\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\t{\n"
+        "\t\t\tbool xv6 = (inp->inp_vflag & INP_IPV6) != 0;\n"
+        "\t\t\tconst void *xaddr = xv6 ? (const void *)&inp->in6p_laddr : (const void *)&inp->inp_laddr;\n"
+        "\t\t\tif (xnusu_net_should_hide_inpcb(xnusu_ctx, xnusu_rid, 1u, ntohs(inp->inp_lport), xv6, xaddr)) {\n"
+        "\t\t\t\tsocket_unlock(inp->inp_socket, 1);\n"
+        "\t\t\t\tcontinue;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "#endif\n"
+        "\t\tinpcb_to_compat(inp, &xt.xt_inp);\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "tcp_pcblist64 SYSCTL_HANDLER_ARGS\n"
+        "{\n"
+        "#pragma unused(oidp, arg1, arg2)\n"
+        "\tint error, i = 0, n, sz;\n"
+        "\tstruct inpcb **inp_list;\n"
+        "\tinp_gen_t gencnt;\n"
+        "\tstruct xinpgen xig;\n\n"
+        "\t/*\n"
+        "\t * The process of preparing the TCB list is too time-consuming and\n"
+        "\t * resource-intensive to repeat twice on every request.\n"
+        "\t */\n"
+        "\tlck_rw_lock_shared(&tcbinfo.ipi_lock);\n",
+        "tcp_pcblist64 SYSCTL_HANDLER_ARGS\n"
+        "{\n"
+        "#pragma unused(oidp, arg1, arg2)\n"
+        "\tint error, i = 0, n, sz;\n"
+        "\tstruct inpcb **inp_list;\n"
+        "\tinp_gen_t gencnt;\n"
+        "\tstruct xinpgen xig;\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\textern bool xnusu_net_should_hide_inpcb(uint32_t ctx_flags, uint32_t rule_id, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);\n"
+        "\tuint32_t xnusu_rid = 0;\n"
+        "\tuint32_t xnusu_ctx = xnusu_stealth_caller_ctx(current_proc(), &xnusu_rid);\n"
+        "#endif\n\n"
+        "\t/*\n"
+        "\t * The process of preparing the TCB list is too time-consuming and\n"
+        "\t * resource-intensive to repeat twice on every request.\n"
+        "\t */\n"
+        "\tlck_rw_lock_shared(&tcbinfo.ipi_lock);\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\t\tinpcb_to_xinpcb64(inp, &xt.xt_inpcb);\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\t{\n"
+        "\t\t\tbool xv6 = (inp->inp_vflag & INP_IPV6) != 0;\n"
+        "\t\t\tconst void *xaddr = xv6 ? (const void *)&inp->in6p_laddr : (const void *)&inp->inp_laddr;\n"
+        "\t\t\tif (xnusu_net_should_hide_inpcb(xnusu_ctx, xnusu_rid, 1u, ntohs(inp->inp_lport), xv6, xaddr)) {\n"
+        "\t\t\t\tsocket_unlock(inp->inp_socket, 1);\n"
+        "\t\t\t\tcontinue;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "#endif\n"
+        "\t\tinpcb_to_xinpcb64(inp, &xt.xt_inpcb);\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 13. bsd/netinet/udp_usrreq.c (filter hidden ports from udp_pcblist & udp_pcblist64)
+    p = "bsd/netinet/udp_usrreq.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "udp_pcblist SYSCTL_HANDLER_ARGS\n"
+        "{\n"
+        "#pragma unused(oidp, arg1, arg2)\n"
+        "\tint error, i, n, sz;\n"
+        "\tstruct inpcb *inp, **inp_list;\n"
+        "\tinp_gen_t gencnt;\n"
+        "\tstruct xinpgen xig;\n\n"
+        "\t/*\n"
+        "\t * The process of preparing the TCB list is too time-consuming and\n"
+        "\t * resource-intensive to repeat twice on every request.\n"
+        "\t */\n"
+        "\tlck_rw_lock_exclusive(&udbinfo.ipi_lock);\n",
+        "udp_pcblist SYSCTL_HANDLER_ARGS\n"
+        "{\n"
+        "#pragma unused(oidp, arg1, arg2)\n"
+        "\tint error, i, n, sz;\n"
+        "\tstruct inpcb *inp, **inp_list;\n"
+        "\tinp_gen_t gencnt;\n"
+        "\tstruct xinpgen xig;\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\textern bool xnusu_net_should_hide_inpcb(uint32_t ctx_flags, uint32_t rule_id, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);\n"
+        "\tuint32_t xnusu_rid = 0;\n"
+        "\tuint32_t xnusu_ctx = xnusu_stealth_caller_ctx(current_proc(), &xnusu_rid);\n"
+        "#endif\n\n"
+        "\t/*\n"
+        "\t * The process of preparing the TCB list is too time-consuming and\n"
+        "\t * resource-intensive to repeat twice on every request.\n"
+        "\t */\n"
+        "\tlck_rw_lock_exclusive(&udbinfo.ipi_lock);\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\t\tinpcb_to_compat(inp, &xi.xi_inp);\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\t{\n"
+        "\t\t\tbool xv6 = (inp->inp_vflag & INP_IPV6) != 0;\n"
+        "\t\t\tconst void *xaddr = xv6 ? (const void *)&inp->in6p_laddr : (const void *)&inp->inp_laddr;\n"
+        "\t\t\tif (xnusu_net_should_hide_inpcb(xnusu_ctx, xnusu_rid, 2u, ntohs(inp->inp_lport), xv6, xaddr)) {\n"
+        "\t\t\t\tudp_unlock(inp->inp_socket, 1, 0);\n"
+        "\t\t\t\tcontinue;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "#endif\n"
+        "\t\tinpcb_to_compat(inp, &xi.xi_inp);\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "udp_pcblist64 SYSCTL_HANDLER_ARGS\n"
+        "{\n"
+        "#pragma unused(oidp, arg1, arg2)\n"
+        "\tint error, i, n, sz;\n"
+        "\tstruct inpcb *inp, **inp_list;\n"
+        "\tinp_gen_t gencnt;\n"
+        "\tstruct xinpgen xig;\n\n"
+        "\t/*\n"
+        "\t * The process of preparing the TCB list is too time-consuming and\n"
+        "\t * resource-intensive to repeat twice on every request.\n"
+        "\t */\n"
+        "\tlck_rw_lock_shared(&udbinfo.ipi_lock);\n",
+        "udp_pcblist64 SYSCTL_HANDLER_ARGS\n"
+        "{\n"
+        "#pragma unused(oidp, arg1, arg2)\n"
+        "\tint error, i, n, sz;\n"
+        "\tstruct inpcb *inp, **inp_list;\n"
+        "\tinp_gen_t gencnt;\n"
+        "\tstruct xinpgen xig;\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\textern bool xnusu_net_should_hide_inpcb(uint32_t ctx_flags, uint32_t rule_id, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);\n"
+        "\tuint32_t xnusu_rid = 0;\n"
+        "\tuint32_t xnusu_ctx = xnusu_stealth_caller_ctx(current_proc(), &xnusu_rid);\n"
+        "#endif\n\n"
+        "\t/*\n"
+        "\t * The process of preparing the TCB list is too time-consuming and\n"
+        "\t * resource-intensive to repeat twice on every request.\n"
+        "\t */\n"
+        "\tlck_rw_lock_shared(&udbinfo.ipi_lock);\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\t\tinpcb_to_xinpcb64(inp, &xi);\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\t{\n"
+        "\t\t\tbool xv6 = (inp->inp_vflag & INP_IPV6) != 0;\n"
+        "\t\t\tconst void *xaddr = xv6 ? (const void *)&inp->in6p_laddr : (const void *)&inp->inp_laddr;\n"
+        "\t\t\tif (xnusu_net_should_hide_inpcb(xnusu_ctx, xnusu_rid, 2u, ntohs(inp->inp_lport), xv6, xaddr)) {\n"
+        "\t\t\t\tudp_unlock(inp->inp_socket, 1, 0);\n"
+        "\t\t\t\tcontinue;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "#endif\n"
+        "\t\tinpcb_to_xinpcb64(inp, &xi);\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 14. bsd/kern/kern_sysctl.c (filter hidden procs from KERN_PROC_*)
+    p = "bsd/kern/kern_sysctl.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "\tint uidval;\n"
+        "};\n\n"
+        "int\n"
+        "sysdoproc_callback(proc_t p, void *arg)\n"
+        "{\n"
+        "\tstruct sysdoproc_args *args = arg;\n\n"
+        "\tif (args->buflen >= args->sizeof_kproc) {\n",
+        "\tint uidval;\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\tuint32_t xnusu_ctx;\n"
+        "\tuint32_t xnusu_rid;\n"
+        "#endif\n"
+        "};\n\n"
+        "int\n"
+        "sysdoproc_callback(proc_t p, void *arg)\n"
+        "{\n"
+        "\tstruct sysdoproc_args *args = arg;\n\n"
+        "\tif (args->buflen >= args->sizeof_kproc) {\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\textern bool xnusu_proc_should_hide(uint32_t ctx_flags, uint32_t rule_id, proc_t target);\n"
+        "\t\tif (xnusu_proc_should_hide(args->xnusu_ctx, args->xnusu_rid, p)) {\n"
+        "\t\t\treturn PROC_RETURNED;\n"
+        "\t\t}\n"
+        "#endif\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\tif (namelen) {\n"
+        "\t\targs.uidval = name[0];\n"
+        "\t}\n\n"
+        "\tproc_iterate((PROC_ALLPROCLIST | PROC_ZOMBPROCLIST),\n",
+        "\tif (namelen) {\n"
+        "\t\targs.uidval = name[0];\n"
+        "\t}\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t{\n"
+        "\t\textern bool xnusu_rh_strict_proc_deny(proc_t p);\n"
+        "\t\tif (cmd == KERN_PROC_ALL && xnusu_rh_strict_proc_deny(current_proc())) {\n"
+        "\t\t\treturn EPERM;\n"
+        "\t\t}\n"
+        "\t\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\t\targs.xnusu_rid = 0;\n"
+        "\t\targs.xnusu_ctx = xnusu_stealth_caller_ctx(current_proc(), &args.xnusu_rid);\n"
+        "\t}\n"
+        "#endif\n\n"
+        "\tproc_iterate((PROC_ALLPROCLIST | PROC_ZOMBPROCLIST),\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 15. bsd/kern/proc_info.c (filter hidden procs from proc_listpids & hidden ports from pid_socketinfo)
+    p = "bsd/kern/proc_info.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "#include <sys/proc_info.h>\n",
+        "#include <sys/proc_info.h>\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "#include <netinet/in.h>\n"
+        "#endif\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\tproc_list_lock();\n\n"
+        "\tn = 0;\n"
+        "\tptr = kbuf;\n"
+        "\tcurrent_list = &allproc;\n"
+        "proc_loop:\n"
+        "\tLIST_FOREACH(p, current_list, p_list) {\n"
+        "\t\tif (proc_is_shadow(p)) {\n"
+        "\t\t\tcontinue;\n"
+        "\t\t}\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\textern bool xnusu_proc_should_hide(uint32_t ctx_flags, uint32_t rule_id, proc_t target);\n"
+        "\tuint32_t xnusu_rid = 0;\n"
+        "\tuint32_t xnusu_ctx = xnusu_stealth_caller_ctx(current_proc(), &xnusu_rid);\n"
+        "#endif\n"
+        "\tproc_list_lock();\n\n"
+        "\tn = 0;\n"
+        "\tptr = kbuf;\n"
+        "\tcurrent_list = &allproc;\n"
+        "proc_loop:\n"
+        "\tLIST_FOREACH(p, current_list, p_list) {\n"
+        "\t\tif (proc_is_shadow(p)) {\n"
+        "\t\t\tcontinue;\n"
+        "\t\t}\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\tif (xnusu_proc_should_hide(xnusu_ctx, xnusu_rid, p)) {\n"
+        "\t\t\tcontinue;\n"
+        "\t\t}\n"
+        "#endif\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\tif ((error = fill_socketinfo(so, &s.psi)) == 0) {\n"
+        "\t\tif ((error = copyout(&s, buffer, sizeof(struct socket_fdinfo))) == 0) {\n",
+        "\tif ((error = fill_socketinfo(so, &s.psi)) == 0) {\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\tif (s.psi.soi_kind == SOCKINFO_TCP || s.psi.soi_kind == SOCKINFO_IN) {\n"
+        "\t\t\textern bool xnusu_net_should_hide_port(proc_t p, uint8_t proto, uint16_t port_host, bool is_v6, const void *addr);\n"
+        "\t\t\tstruct in_sockinfo *insi = &s.psi.soi_proto.pri_in;\n"
+        "\t\t\tuint8_t xproto = (s.psi.soi_kind == SOCKINFO_TCP) ? 1u : ((s.psi.soi_protocol == IPPROTO_UDP) ? 2u : ((s.psi.soi_protocol == IPPROTO_TCP) ? 1u : 0u));\n"
+        "\t\t\tbool xv6 = (insi->insi_vflag & INI_IPV6) != 0;\n"
+        "\t\t\tconst void *xaddr = xv6 ? (const void *)&insi->insi_laddr.ina_6 : (const void *)&insi->insi_laddr.ina_46.i46a_addr4;\n"
+        "\t\t\tif (xproto != 0 && xnusu_net_should_hide_port(current_proc(), xproto, ntohs((uint16_t)insi->insi_lport), xv6, xaddr)) {\n"
+        "\t\t\t\treturn ENOENT;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "#endif\n"
+        "\t\tif ((error = copyout(&s, buffer, sizeof(struct socket_fdinfo))) == 0) {\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 16. bsd/kern/kern_newsysctl.c (hide matching sysctls in name2oid & sysctl_root)
+    p = "bsd/kern/kern_newsysctl.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "\tlck_rw_lock_shared(&sysctl_geometry_lock);\n"
+        "\terror = name2oid(p, oid, &len);\n"
+        "\tlck_rw_done(&sysctl_geometry_lock);\n\n"
+        "\tkfree_data(p, req->newlen + 1);\n\n"
+        "\tif (error) {\n"
+        "\t\treturn error;\n"
+        "\t}\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\textern bool xnusu_sysctl_name_hidden(uint32_t ctx_flags, uint32_t rule_id, const char *name);\n"
+        "\tuint32_t xnusu_rid = 0;\n"
+        "\tuint32_t xnusu_ctx = xnusu_stealth_caller_ctx(current_proc(), &xnusu_rid);\n"
+        "\tif (xnusu_sysctl_name_hidden(xnusu_ctx, xnusu_rid, p)) {\n"
+        "\t\tkfree_data(p, req->newlen + 1);\n"
+        "\t\treturn ENOENT;\n"
+        "\t}\n"
+        "#endif\n"
+        "\tlck_rw_lock_shared(&sysctl_geometry_lock);\n"
+        "\terror = name2oid(p, oid, &len);\n"
+        "\tlck_rw_done(&sysctl_geometry_lock);\n\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\tif (error == ENOENT) {\n"
+        "\t\textern bool xnusu_hw_isa_synthetic_oid(uint32_t ctx_flags, uint32_t rule_id, const char *name, int *out_oid, size_t *out_len);\n"
+        "\t\tif (xnusu_hw_isa_synthetic_oid(xnusu_ctx, xnusu_rid, p, oid, &len)) {\n"
+        "\t\t\terror = 0;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\tkfree_data(p, req->newlen + 1);\n\n"
+        "\tif (error) {\n"
+        "\t\treturn error;\n"
+        "\t}\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\t/* Get the read lock on the geometry */\n"
+        "\tlck_rw_lock_shared(&sysctl_geometry_lock);\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern uint32_t xnusu_stealth_caller_ctx(proc_t p, uint32_t *out_rule_id);\n"
+        "\textern bool xnusu_sysctl_name_hidden(uint32_t ctx_flags, uint32_t rule_id, const char *name);\n"
+        "\textern int xnusu_hw_sysctl_override(uint32_t ctx_flags, uint32_t rule_id, const int *mib, u_int miblen, const char *fullname, uint32_t oid_kind, struct sysctl_req *req, bool *handled);\n"
+        "\tuint32_t xnusu_rid = 0;\n"
+        "\tuint32_t xnusu_ctx = (!from_kernel) ? xnusu_stealth_caller_ctx(current_proc(), &xnusu_rid) : 1u;\n"
+        "\tif (!from_kernel && req->newptr == USER_ADDR_NULL) {\n"
+        "\t\tbool xnusu_early_hw = false;\n"
+        "\t\tconst char *xnusu_cname = string_is_canonical ? namestring : NULL;\n"
+        "\t\tint xnusu_ear_err = 0;\n"
+        "\t\tif ((string_is_canonical && namestring != NULL && strncmp(namestring, \"hw.optional.\", 12) == 0) ||\n"
+        "\t\t    (!string_is_canonical && namelen == 2 && name[0] == CTL_KERN && (uint32_t)name[1] >= 0x7f580001u && (uint32_t)name[1] < 0x7f58000cu)) {\n"
+        "\t\t\txnusu_ear_err = xnusu_hw_sysctl_override(xnusu_ctx, xnusu_rid, string_is_canonical ? NULL : name, string_is_canonical ? 0u : (u_int)namelen, xnusu_cname, 0u, req, &xnusu_early_hw);\n"
+        "\t\t\tif (xnusu_early_hw) {\n"
+        "\t\t\t\treturn xnusu_ear_err;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\t/* Get the read lock on the geometry */\n"
+        "\tlck_rw_lock_shared(&sysctl_geometry_lock);\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\t/* If writing isn't allowed */\n"
+        "\tif (req->newptr && (!(oid->oid_kind & CTLFLAG_WR) ||\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\tif (!from_kernel && namestring != NULL && namestring[0] != '\\0' &&\n"
+        "\t    xnusu_sysctl_name_hidden(xnusu_ctx, xnusu_rid, namestring)) {\n"
+        "\t\terror = ENOENT;\n"
+        "\t\tgoto err;\n"
+        "\t}\n"
+        "#endif\n"
+        "\t/* If writing isn't allowed */\n"
+        "\tif (req->newptr && (!(oid->oid_kind & CTLFLAG_WR) ||\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\tconst bool page_size_read = namelen == 2 && name[0] == CTL_HW && name[1] == HW_PAGESIZE && req->newptr == USER_ADDR_NULL;\n"
+        "\tif (!from_kernel && !page_size_read) {\n",
+        "\tconst bool page_size_read = namelen == 2 && name[0] == CTL_HW && name[1] == HW_PAGESIZE && req->newptr == USER_ADDR_NULL;\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\tconst bool xnusu_gpu_prof_read = (namelen == 2 && name[0] == CTL_KERN && req->newptr == USER_ADDR_NULL &&\n"
+        "\t    oid->oid_name != NULL && strcmp(oid->oid_name, \"unixnu_hw_gpu_profile\") == 0);\n"
+        "#else\n"
+        "\tconst bool xnusu_gpu_prof_read = false;\n"
+        "#endif\n"
+        "\tif (!from_kernel && !page_size_read && !xnusu_gpu_prof_read) {\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\tif ((oid->oid_kind & CTLTYPE) == CTLTYPE_NODE) {\n"
+        "\t\ti = oid_handler(oid, name + indx, (int)(namelen - indx), req);\n"
+        "\t} else {\n"
+        "\t\ti = oid_handler(oid, oid->oid_arg1, oid->oid_arg2, req);\n"
+        "\t}\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\tbool xnusu_hw_handled = false;\n"
+        "\tif (!from_kernel && req->newptr == USER_ADDR_NULL) {\n"
+        "\t\ti = xnusu_hw_sysctl_override(xnusu_ctx, xnusu_rid, name, (u_int)namelen, namestring, oid->oid_kind, req, &xnusu_hw_handled);\n"
+        "\t}\n"
+        "\tif (xnusu_hw_handled) {\n"
+        "\t\t/* Handled by XnuSU hardware spoofing without invoking default handler. */\n"
+        "\t} else\n"
+        "#endif\n"
+        "\tif ((oid->oid_kind & CTLTYPE) == CTLTYPE_NODE) {\n"
+        "\t\ti = oid_handler(oid, name + indx, (int)(namelen - indx), req);\n"
+        "\t} else {\n"
+        "\t\ti = oid_handler(oid, oid->oid_arg1, oid->oid_arg2, req);\n"
+        "\t}\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 17. bsd/kern/kern_proc.c (consume XNUSU_PROF_PLATFORM_BIN strictly for CDHash rules)
+    p = "bsd/kern/kern_proc.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "\t\tproc_lock(pt);\n"
+        "\t\tretflags = (uint32_t)proc_getcsflags(pt);\n"
+        "\t\tif (cs_process_enforcement(pt)) {\n"
+        "\t\t\tretflags |= CS_ENFORCEMENT;\n"
+        "\t\t}\n"
+        "\t\tif (csproc_get_platform_binary(pt)) {\n"
+        "\t\t\tretflags |= CS_PLATFORM_BINARY;\n"
+        "\t\t}\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\textern bool xnusu_proc_is_platform_binary(proc_t p);\n"
+        "\t\textern bool xnusu_rh_mask_platform_binary_dynamic(proc_t p);\n"
+        "\t\tbool xnusu_plat = xnusu_proc_is_platform_binary(pt);\n"
+        "\t\tbool xnusu_rh_unplat = !xnusu_plat && xnusu_rh_mask_platform_binary_dynamic(pt);\n"
+        "#endif\n"
+        "\t\tproc_lock(pt);\n"
+        "\t\tretflags = (uint32_t)proc_getcsflags(pt);\n"
+        "\t\tif (cs_process_enforcement(pt)) {\n"
+        "\t\t\tretflags |= CS_ENFORCEMENT;\n"
+        "\t\t}\n"
+        "\t\tif (csproc_get_platform_binary(pt)) {\n"
+        "\t\t\tretflags |= CS_PLATFORM_BINARY;\n"
+        "\t\t}\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\tif (xnusu_plat) {\n"
+        "\t\t\tretflags |= CS_PLATFORM_BINARY;\n"
+        "\t\t} else if (xnusu_rh_unplat) {\n"
+        "\t\t\tretflags &= ~((uint32_t)CS_PLATFORM_BINARY);\n"
+        "\t\t}\n"
+        "#endif\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 18. bsd/vfs/vfs_syscalls.c (optional HW-14 storage tier alignment for data volume)
+    p = "bsd/vfs/vfs_syscalls.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "\tstrlcpy(&sfs->f_mntonname[0], &vsfs->f_mntonname[0], MAXPATHLEN);\n"
+        "\tstrlcpy(&sfs->f_mntfromname[0], &vsfs->f_mntfromname[0], MAXPATHLEN);\n"
+        "}\n",
+        "\tstrlcpy(&sfs->f_mntonname[0], &vsfs->f_mntonname[0], MAXPATHLEN);\n"
+        "\tstrlcpy(&sfs->f_mntfromname[0], &vsfs->f_mntfromname[0], MAXPATHLEN);\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern bool xnusu_hw_statfs_enabled(void);\n"
+        "\textern void xnusu_hw_statfs64_override(proc_t p, struct statfs64 *sfsp);\n"
+        "\textern bool xnusu_rh_statfs_enabled(void);\n"
+        "\textern void xnusu_rh_statfs64_override(proc_t p, struct statfs64 *sfsp);\n"
+        "\tif (xnusu_hw_statfs_enabled()) {\n"
+        "\t\txnusu_hw_statfs64_override(current_proc(), sfs);\n"
+        "\t}\n"
+        "\tif (xnusu_rh_statfs_enabled()) {\n"
+        "\t\txnusu_rh_statfs64_override(current_proc(), sfs);\n"
+        "\t}\n"
+        "#endif\n"
+        "}\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "munge_statfs(struct mount *mp, struct vfsstatfs *sfsp,\n"
+        "    user_addr_t bufp, int *sizep, boolean_t is_64_bit,\n"
+        "    boolean_t partial_copy)\n"
+        "{\n"
+        "\tint             error;\n"
+        "\tint             my_size, copy_size;\n",
+        "munge_statfs(struct mount *mp, struct vfsstatfs *sfsp,\n"
+        "    user_addr_t bufp, int *sizep, boolean_t is_64_bit,\n"
+        "    boolean_t partial_copy)\n"
+        "{\n"
+        "\tint             error;\n"
+        "\tint             my_size, copy_size;\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\tstruct vfsstatfs xnusu_sfs_copy;\n"
+        "\textern bool xnusu_hw_statfs_enabled(void);\n"
+        "\textern void xnusu_hw_statfs_override(proc_t p, struct vfsstatfs *sfsp);\n"
+        "\textern bool xnusu_rh_statfs_enabled(void);\n"
+        "\textern void xnusu_rh_statfs_override(proc_t p, struct vfsstatfs *sfsp);\n"
+        "\tif ((xnusu_hw_statfs_enabled() || xnusu_rh_statfs_enabled()) && sfsp != NULL) {\n"
+        "\t\txnusu_sfs_copy = *sfsp;\n"
+        "\t\tif (xnusu_hw_statfs_enabled()) {\n"
+        "\t\t\txnusu_hw_statfs_override(current_proc(), &xnusu_sfs_copy);\n"
+        "\t\t}\n"
+        "\t\tif (xnusu_rh_statfs_enabled()) {\n"
+        "\t\t\txnusu_rh_statfs_override(current_proc(), &xnusu_sfs_copy);\n"
+        "\t\t}\n"
+        "\t\tsfsp = &xnusu_sfs_copy;\n"
+        "\t}\n"
+        "#endif\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "getfsstat_callback(mount_t mp, void * arg)\n"
+        "{\n"
+        "\tstruct getfsstat_struct *fstp = (struct getfsstat_struct *)arg;\n"
+        "\tstruct vfsstatfs *sp;\n"
+        "\tint error, my_size;\n"
+        "\tvfs_context_t ctx = vfs_context_current();\n\n"
+        "\tif (fstp->sfsp && fstp->count < fstp->maxcount) {\n",
+        "getfsstat_callback(mount_t mp, void * arg)\n"
+        "{\n"
+        "\tstruct getfsstat_struct *fstp = (struct getfsstat_struct *)arg;\n"
+        "\tstruct vfsstatfs *sp;\n"
+        "\tint error, my_size;\n"
+        "\tvfs_context_t ctx = vfs_context_current();\n\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t{\n"
+        "\t\textern bool xnusu_rh_should_hide_mount(proc_t p, const struct vfsstatfs *sp);\n"
+        "\t\tif (xnusu_rh_should_hide_mount(vfs_context_proc(ctx), &mp->mnt_vfsstat)) {\n"
+        "\t\t\treturn VFS_RETURNED;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\tif (fstp->sfsp && fstp->count < fstp->maxcount) {\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "getfsstat64_callback(mount_t mp, void * arg)\n"
+        "{\n"
+        "\tstruct getfsstat_struct *fstp = (struct getfsstat_struct *)arg;\n"
+        "\tstruct vfsstatfs *sp;\n"
+        "\tstruct statfs64 sfs;\n"
+        "\tint error;\n\n"
+        "\tif (fstp->sfsp && fstp->count < fstp->maxcount) {\n",
+        "getfsstat64_callback(mount_t mp, void * arg)\n"
+        "{\n"
+        "\tstruct getfsstat_struct *fstp = (struct getfsstat_struct *)arg;\n"
+        "\tstruct vfsstatfs *sp;\n"
+        "\tstruct statfs64 sfs;\n"
+        "\tint error;\n\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t{\n"
+        "\t\textern bool xnusu_rh_should_hide_mount(proc_t p, const struct vfsstatfs *sp);\n"
+        "\t\tif (xnusu_rh_should_hide_mount(current_proc(), &mp->mnt_vfsstat)) {\n"
+        "\t\t\treturn VFS_RETURNED;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\tif (fstp->sfsp && fstp->count < fstp->maxcount) {\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 18b. bsd/kern/kern_cs.c (JB-09 lock-free platform-binary masking for appsync third-party apps)
+    p = "bsd/kern/kern_cs.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "int\n"
+        "csproc_get_platform_binary(struct proc *p)\n"
+        "{\n"
+        "\tstruct cs_blob *csblob;\n\n"
+        "\tcsblob = csproc_get_blob(p);\n\n"
+        "\t/* If there is no csblob this returns 0 because\n"
+        "\t *  it is true that it is not a platform binary */\n"
+        "\treturn (csblob == NULL) ? 0 : csblob->csb_platform_binary;\n"
+        "}\n",
+        "int\n"
+        "csproc_get_platform_binary(struct proc *p)\n"
+        "{\n"
+        "\tstruct cs_blob *csblob;\n\n"
+        "\tcsblob = csproc_get_blob(p);\n\n"
+        "\t/* If there is no csblob this returns 0 because\n"
+        "\t *  it is true that it is not a platform binary */\n"
+        "\tif (csblob == NULL || !csblob->csb_platform_binary) {\n"
+        "\t\treturn 0;\n"
+        "\t}\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\textern bool xnusu_rh_mask_platform_binary_fast(proc_t p);\n"
+        "\tif (xnusu_rh_mask_platform_binary_fast(p)) {\n"
+        "\t\treturn 0;\n"
+        "\t}\n"
+        "#endif\n"
+        "\treturn csblob->csb_platform_binary;\n"
+        "}\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 19. iokit/Kernel/IOUserClient.cpp (HW-06 IORegistry platform property sanitization)
+    p = "iokit/Kernel/IOUserClient.cpp"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "/* Routine io_registry_entry_get_property_bin_buf */\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "extern \"C\" bool xnusu_hw_iokit_enabled(void);\n"
+        "extern \"C\" bool xnusu_hw_iokit_sanitize_prop(proc_t p, const char *prop_name, const char *orig_val, size_t orig_len, char *out_buf, size_t out_cap, size_t *out_len);\n"
+        "#endif\n\n"
+        "/* Routine io_registry_entry_get_property_bin_buf */\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\tsym->release();\n"
+        "\tif (!obj) {\n"
+        "\t\treturn err;\n"
+        "\t}\n\n"
+        "\tOSSerialize * s = OSSerialize::binaryWithCapacity(4096);\n",
+        "\tsym->release();\n"
+        "\tif (!obj) {\n"
+        "\t\treturn err;\n"
+        "\t}\n\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t{\n"
+        "\t\tif (xnusu_hw_iokit_enabled() && property_name != nullptr) {\n"
+        "\t\t\tproc_t xp = (proc_t)get_bsdtask_info(current_task());\n"
+        "\t\t\tchar xbuf[128];\n"
+        "\t\t\tsize_t xlen = 0;\n"
+        "\t\t\tif (xp != nullptr && xnusu_hw_iokit_sanitize_prop(xp, property_name, nullptr, 0, xbuf, sizeof(xbuf), &xlen) && xlen > 0) {\n"
+        "\t\t\t\tOSObject *xrep = nullptr;\n"
+        "\t\t\t\tif (OSDynamicCast(OSData, obj) != nullptr) {\n"
+        "\t\t\t\t\txrep = OSData::withBytes(xbuf, (unsigned int)xlen);\n"
+        "\t\t\t\t} else if (OSDynamicCast(OSString, obj) != nullptr) {\n"
+        "\t\t\t\t\txrep = OSString::withCString(xbuf);\n"
+        "\t\t\t\t}\n"
+        "\t\t\t\tif (xrep != nullptr) {\n"
+        "\t\t\t\t\tobj->release();\n"
+        "\t\t\t\t\tobj = xrep;\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\tOSSerialize * s = OSSerialize::binaryWithCapacity(4096);\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 20. osfmk/arm64/pcb.c (per-process CNTKCTL_EL1 EL0 timer trap toggle for HW-04 clock sync)
+    p = "osfmk/arm64/pcb.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "\tmachine_switch_cpu_data(old, new);\n"
+        "}\n",
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t{\n"
+        "\t\textern bool xnusu_hw_pid_should_trap_clock(int pid);\n"
+        "\t\ttask_t new_task = get_threadtask(new);\n"
+        "\t\tint new_pid = (new_task != TASK_NULL && new_task != kernel_task) ? task_pid(new_task) : 0;\n"
+        "\t\tbool want_trap = xnusu_hw_pid_should_trap_clock(new_pid);\n"
+        "\t\tuint64_t cur_cntkctl = __builtin_arm_rsr64(\"CNTKCTL_EL1\");\n"
+        "\t\tuint64_t desired = want_trap\n"
+        "\t\t    ? (cur_cntkctl & ~(uint64_t)(CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN))\n"
+        "\t\t    : (cur_cntkctl | (uint64_t)(CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN));\n"
+        "\t\tif (__improbable(desired != cur_cntkctl)) {\n"
+        "\t\t\t__builtin_arm_wsr64(\"CNTKCTL_EL1\", desired);\n"
+        "\t\t\tarm_context_switch_requires_sync();\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\tmachine_switch_cpu_data(old, new);\n"
+        "}\n\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "void xnusu_arm64_apply_cntkctl(bool want_trap);\n"
+        "void\n"
+        "xnusu_arm64_apply_cntkctl(bool want_trap)\n"
+        "{\n"
+        "\tdisable_preemption();\n"
+        "\tuint64_t cur_cntkctl = __builtin_arm_rsr64(\"CNTKCTL_EL1\");\n"
+        "\tuint64_t desired = want_trap\n"
+        "\t    ? (cur_cntkctl & ~(uint64_t)(CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN))\n"
+        "\t    : (cur_cntkctl | (uint64_t)(CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN));\n"
+        "\tif (desired != cur_cntkctl) {\n"
+        "\t\t__builtin_arm_wsr64(\"CNTKCTL_EL1\", desired);\n"
+        "\t\t__builtin_arm_isb(ISB_SY);\n"
+        "\t}\n"
+        "\tenable_preemption();\n"
+        "}\n"
+        "#endif\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    # 21. osfmk/arm64/sleh.c (emulate trapped EL0 MRS CNTFRQ/CNTPCT/CNTVCT/CNTPCTSS/CNTVCTSS -> 24 MHz scaled)
+    p = "osfmk/arm64/sleh.c"
+    old = (xnu_dir / p).read_text(encoding="utf-8")
+    new = replace_once(
+        old,
+        "#include <pexpert/arm/protos.h>\n",
+        "#include <pexpert/pexpert.h>\n"
+        "#include <pexpert/arm/protos.h>\n",
+        p,
+    )
+    new = replace_once(
+        new,
+        "\tcase ESR_EC_MSR_TRAP:\n"
+        "\t\thandle_msr_trap(state, esr);\n"
+        "\t\tbreak;\n",
+        "\tcase ESR_EC_MSR_TRAP:\n"
+        "#if !XNU_TARGET_OS_OSX\n"
+        "\t\tif (is_saved_state64(state) && !PSR64_IS_KERNEL(get_saved_state_cpsr(state)) && ((esr & 1ULL) != 0ULL)) {\n"
+        "\t\t\tuint32_t x_op0 = (uint32_t)((esr >> 20) & 0x3u);\n"
+        "\t\t\tuint32_t x_op2 = (uint32_t)((esr >> 17) & 0x7u);\n"
+        "\t\t\tuint32_t x_op1 = (uint32_t)((esr >> 14) & 0x7u);\n"
+        "\t\t\tuint32_t x_crn = (uint32_t)((esr >> 10) & 0xfu);\n"
+        "\t\t\tuint32_t x_rt  = (uint32_t)((esr >> 5)  & 0x1fu);\n"
+        "\t\t\tuint32_t x_crm = (uint32_t)((esr >> 1)  & 0xfu);\n"
+        "\t\t\tif (x_op0 == 3u && x_op1 == 3u && x_crn == 14u && x_crm == 0u &&\n"
+        "\t\t\t    (x_op2 == 0u || x_op2 == 1u || x_op2 == 2u || x_op2 == 5u || x_op2 == 6u)) {\n"
+        "\t\t\t\textern void xnusu_hw_note_clock_trap(void);\n"
+        "\t\t\t\tuint64_t x_val;\n"
+        "\t\t\t\tif (x_op2 == 0u) {\n"
+        "\t\t\t\t\t/* CNTFRQ_EL0: align reported frequency to scaled 24 MHz timebase (HW-04). */\n"
+        "\t\t\t\t\tx_val = gPEClockFrequencyInfo.timebase_frequency_hz ? gPEClockFrequencyInfo.timebase_frequency_hz : 24000000ULL;\n"
+        "\t\t\t\t} else if (x_op2 == 1u || x_op2 == 5u) {\n"
+        "\t\t\t\t\t/* CNTPCT[_SS]_EL0: pass raw counter through so libsystem's 5/4 fixup never double-scales. */\n"
+        "\t\t\t\t\t__builtin_arm_isb(ISB_SY);\n"
+        "\t\t\t\t\tx_val = __builtin_arm_rsr64(\"CNTPCT_EL0\");\n"
+        "\t\t\t\t} else {\n"
+        "\t\t\t\t\t/* CNTVCT[_SS]_EL0: pass raw counter through so libsystem's 5/4 fixup never double-scales. */\n"
+        "\t\t\t\t\t__builtin_arm_isb(ISB_SY);\n"
+        "\t\t\t\t\tx_val = __builtin_arm_rsr64(\"CNTVCT_EL0\");\n"
+        "\t\t\t\t}\n"
+        "\t\t\t\tif (x_rt < 31u) {\n"
+        "\t\t\t\t\tsaved_state64(state)->x[x_rt] = x_val;\n"
+        "\t\t\t\t}\n"
+        "\t\t\t\tadd_saved_state_pc(state, 4);\n"
+        "\t\t\t\txnusu_hw_note_clock_trap();\n"
+        "\t\t\t\tbreak;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "#endif\n"
+        "\t\thandle_msr_trap(state, esr);\n"
+        "\t\tbreak;\n",
+        p,
+    )
+    chunks.append(unified(p, old, new))
+
+    patch_out.parent.mkdir(parents=True, exist_ok=True)
+    patch_out.write_text("".join(chunks), encoding="utf-8")
+    print(f"Wrote {patch_out} ({patch_out.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":

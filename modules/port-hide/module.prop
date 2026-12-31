@@ -1,0 +1,6 @@
+id=port-hide
+name=端口隐藏 (Port Hide)
+version=1.0.0
+versionCode=1
+author=UniXNU
+description=基于 XnuSU 内核隐身底座动态隐藏敏感回环端口（默认排除 8099/19836），附带离线 WebUI 与 CLI 动作管理。

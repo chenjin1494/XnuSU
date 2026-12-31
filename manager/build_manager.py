@@ -34,6 +34,8 @@ C_SRCS = [
     XNUSU_ROOT / "core/module.c",
     XNUSU_ROOT / "core/recovery.c",
     XNUSU_ROOT / "core/config.c",
+    XNUSU_ROOT / "core/stealth.c",
+    XNUSU_ROOT / "core/hw_spoof.c",
     XNUSU_ROOT / "core/zip.c",
     XNUSU_ROOT / "core/macho_info.c",
     XNUSU_ROOT / "daemon/kctl_client.c",

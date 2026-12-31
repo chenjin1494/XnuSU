@@ -7,6 +7,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Replicate exact kernel Bloom helper check by verifying shared test vectors and source invariants. */
@@ -31,12 +32,15 @@ static bool file_contains(const char *path, const char *needle) {
     fseek(fp, 0, SEEK_END);
     long sz = ftell(fp);
     fseek(fp, 0, SEEK_SET);
-    if (sz <= 0 || sz > 2 * 1024 * 1024) { fclose(fp); return false; }
-    char buf[256 * 1024];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    if (sz <= 0 || sz > 4 * 1024 * 1024) { fclose(fp); return false; }
+    char *buf = (char *)malloc((size_t)sz + 1u);
+    if (!buf) { fclose(fp); return false; }
+    size_t n = fread(buf, 1, (size_t)sz, fp);
     fclose(fp);
     buf[n] = '\0';
-    return strstr(buf, needle) != NULL;
+    bool found = strstr(buf, needle) != NULL;
+    free(buf);
+    return found;
 }
 
 int main(int argc, char **argv) {
@@ -60,10 +64,24 @@ int main(int argc, char **argv) {
     assert(XNUSU_CMD_RPC_FETCH == 22);
     assert(XNUSU_CMD_BLOB_PUT_CHUNK == 23);
     assert(XNUSU_CMD_BLOB_GET_CHUNK == 24);
+    assert(XNUSU_CMD_SET_PORTS == 25);
+    assert(XNUSU_CMD_GET_PORTS == 26);
+    assert(XNUSU_CMD_SET_HIDE_PROCS == 27);
+    assert(XNUSU_CMD_GET_HIDE_PROCS == 28);
+    assert(XNUSU_CMD_SET_HIDE_SYSCTL == 29);
+    assert(XNUSU_CMD_GET_HIDE_SYSCTL == 30);
+    assert(XNUSU_CMD_SET_HWSPOOF == 31);
+    assert(XNUSU_CMD_GET_HWSPOOF == 32);
+    assert(XNUSU_CMD_SET_ROOTHIDE == 33);
+    assert(XNUSU_CMD_GET_ROOTHIDE == 34);
+    assert(XNUSU_PROF_NET_EXEMPT == (1u << 7));
+    assert(XNUSU_PROF_ALL_MASK == 0xffu);
 
     /* Ensure kernel inc enforces the hardened invariants we audited. */
     assert(file_contains(inc_path, "xnusu_k_manager_allow_hidden_path(buf)"));
-    assert(file_contains(inc_path, "return hidden; /* Fail closed for stealth paths under memory pressure. */"));
+    assert(file_contains(inc_path, "xnusu_k_rel_path_safe(rel)"));
+    assert(file_contains(inc_path, "xnusu_k_moddata_config_path(rel)"));
+    assert(file_contains(inc_path, "return hidden ? ENOENT : 0; /* Fail closed for stealth paths under memory pressure. */"));
     assert(file_contains(inc_path, "xnusu_k_ovl_bloom_bit(buf)"));
     assert(file_contains(inc_path, "XNUSU_K_CMD_GET_SYNC_STATE"));
     assert(file_contains(inc_path, "XNUSU_K_CMD_QUEUE_MOD_ACTION"));
@@ -71,6 +89,31 @@ int main(int argc, char **argv) {
     assert(file_contains(inc_path, "XNUSU_K_CMD_RPC_SUBMIT"));
     assert(file_contains(inc_path, "XNUSU_K_CMD_BLOB_PUT_CHUNK"));
     assert(file_contains(inc_path, "XNUSU_K_CMD_BLOB_GET_CHUNK"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_SET_PORTS"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_SET_HIDE_PROCS"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_SET_HIDE_SYSCTL"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_SET_HWSPOOF"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_GET_HWSPOOF"));
+    assert(file_contains(inc_path, "xnusu_hw_sysctl_override"));
+    assert(file_contains(inc_path, "xnusu_hw_iokit_sanitize_prop"));
+    assert(file_contains(inc_path, "xnusu_hw_statfs64_override"));
+    assert(file_contains(inc_path, "sysctl_unixnu_hw_gpu_profile"));
+    assert(file_contains(inc_path, "XNUSU_K_HW_F_CLOCK_SYNC"));
+    assert(file_contains(inc_path, "xnusu_hw_pid_should_trap_clock"));
+    assert(file_contains(inc_path, "xnusu_hw_note_clock_trap"));
+    assert(file_contains(inc_path, "xnusu_hw_clock_on_exec"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_SET_ROOTHIDE"));
+    assert(file_contains(inc_path, "XNUSU_K_CMD_GET_ROOTHIDE"));
+    assert(file_contains(inc_path, "xnusu_rh_should_hide_mount"));
+    assert(file_contains(inc_path, "xnusu_rh_statfs64_override"));
+    assert(file_contains(inc_path, "xnusu_rh_sanitize_exec_env"));
+    assert(file_contains(inc_path, "xnusu_rh_mask_platform_binary_fast"));
+    assert(file_contains(inc_path, "xnusu_rh_mask_platform_binary_dynamic"));
+    assert(file_contains(inc_path, "xnusu_rh_strict_proc_deny"));
+    assert(file_contains(inc_path, "g_xnusu_stealth_rw"));
+    assert(file_contains(inc_path, "XNUSU_K_PROF_NET_EXEMPT"));
+    assert(file_contains(inc_path, "xnusu_proc_is_platform_binary"));
+    assert(file_contains(inc_path, "g_xnusu_blob_dn.transfer_id == g_xnusu_rpc_done[dslot].transfer_id"));
     assert(file_contains(inc_path, "still_mgr"));
     assert(file_contains(inc_path, "g_xnusu_events[XNUSU_K_EVENT_RING_CAP]"));
     assert(!file_contains(inc_path, "if (!r->require_all && r->has_classes)"));

@@ -1,0 +1,29 @@
+{
+  "enabled": true,
+  "app_mode": "all-third-party",
+  "hide_paths": true,
+  "hide_mounts": true,
+  "ssv_snapshot": true,
+  "clean_environ": true,
+  "ls_guard": true,
+  "hide_hosts": false,
+  "strict_proc": false,
+  "hide_procs": true,
+  "ssv_snapshot_from": "com.apple.os.update-6A8F4E2B19C0D73A5B2E8F1C4093A7D6E5C1B824F3A90D72C6E4B185A3F9D012@/dev/disk5s1",
+  "app_list": [],
+  "custom_paths": [],
+  "proc_names": [
+    "sshd",
+    "frida",
+    "cycript",
+    "cydia",
+    "sileo",
+    "dropbear",
+    "bootstrapd",
+    "jailbreakd",
+    "trollstore",
+    "debugserver",
+    "testmanagerd",
+    "xnusud"
+  ]
+}

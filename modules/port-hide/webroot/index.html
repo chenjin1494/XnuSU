@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>端口隐藏</title>
+<style>
+  :root {
+    --bg: #f1f5f7;
+    --card: #ffffff;
+    --text: #13222b;
+    --muted: #586f7a;
+    --accent: #006f70;
+    --border: rgba(19, 34, 43, 0.1);
+    --chip: rgba(0, 111, 112, 0.11);
+    --danger: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0a1218;
+      --card: #13202a;
+      --text: #eef4f6;
+      --muted: #93a7b2;
+      --accent: #42e0c9;
+      --border: rgba(255, 255, 255, 0.12);
+      --chip: rgba(66, 224, 201, 0.14);
+      --danger: #ff6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px;
+    font-family: -apple-system, system-ui, sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 16px; margin-bottom: 12px;
+  }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  label { font-size: 13px; color: var(--muted); }
+  select, input[type="text"] {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 10px; font-size: 14px;
+  }
+  button {
+    background: var(--accent); color: #062122; border: 0; border-radius: 10px;
+    padding: 8px 14px; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  button.secondary { background: var(--chip); color: var(--accent); }
+  button.danger { background: rgba(192, 57, 43, 0.14); color: var(--danger); }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .chip {
+    background: var(--chip); color: var(--accent); padding: 6px 10px;
+    border-radius: 999px; font-size: 13px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .chip button {
+    background: transparent; color: inherit; padding: 0; font-size: 15px; line-height: 1;
+  }
+  pre {
+    margin: 10px 0 0; padding: 10px; border-radius: 10px;
+    background: #07131c; color: #dbe9ee; font-size: 12px; white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>端口隐藏 (Port Hide)</h1>
+    <p>通过 XnuSU 内核隐身表对非豁免进程返回 <code>ECONNREFUSED</code> 并过滤 <code>pcblist</code>（默认已排除 <code>8099</code> App Store Relay 与 <code>19836</code> Apple ID NAC Relay）。</p>
+    <div class="row">
+      <label><input type="checkbox" id="enabled"> 启用隐藏规则</label>
+      <label>协议
+        <select id="proto">
+          <option value="both">TCP + UDP</option>
+          <option value="tcp">仅 TCP</option>
+          <option value="udp">仅 UDP</option>
+        </select>
+      </label>
+      <label>地址
+        <select id="addr_scope">
+          <option value="loopback">仅回环</option>
+          <option value="any">全部地址</option>
+        </select>
+      </label>
+      <label>作用域
+        <select id="scope">
+          <option value="all">全部非豁免</option>
+          <option value="third-party">仅第三方 App</option>
+        </select>
+      </label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <input type="text" id="newPort" placeholder="端口或区间，如 2222 或 8000-8005" style="flex:1;min-width:200px">
+      <button id="addBtn">添加</button>
+    </div>
+    <div class="chips" id="portList"></div>
+    <div class="row">
+      <button id="saveBtn">保存并同步到内核</button>
+      <button class="secondary" id="statusBtn">查看状态</button>
+      <button class="danger" id="resetBtn">恢复默认预设</button>
+    </div>
+    <pre id="out">等待加载配置...</pre>
+  </div>
+
+<script>
+(function(){
+  const DEFAULT_PORTS = [22, 44, 2222, 27042, 27043, 6666, 1234, 4444, 2345, 8100, 8200, 9100, 5900, 5901];
+  let cfg = { enabled: true, proto: 'both', addr_scope: 'loopback', scope: 'all', ports: DEFAULT_PORTS.slice() };
+  const $ = (id) => document.getElementById(id);
+
+  function setOut(msg) { $('out').textContent = msg; }
+
+  function render() {
+    $('enabled').checked = cfg.enabled !== false;
+    $('proto').value = cfg.proto || 'both';
+    $('addr_scope').value = cfg.addr_scope || 'loopback';
+    $('scope').value = cfg.scope || 'all';
+    const box = $('portList');
+    box.innerHTML = '';
+    (cfg.ports || []).forEach((p, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      chip.textContent = String(p) + ' ';
+      const rm = document.createElement('button');
+      rm.textContent = '×';
+      rm.setAttribute('aria-label', '移除 ' + p);
+      rm.onclick = () => { cfg.ports.splice(idx, 1); render(); };
+      chip.appendChild(rm);
+      box.appendChild(chip);
+    });
+  }
+
+  function validSpan(s) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(s.trim());
+    if (!m) return null;
+    const a = Number(m[1]);
+    const b = m[2] ? Number(m[2]) : a;
+    if (a < 1 || a > 65535 || b < a || b > 65535) return null;
+    return a === b ? a : (a + '-' + b);
+  }
+
+  $('addBtn').onclick = () => {
+    const val = validSpan($('newPort').value);
+    if (!val) { setOut('请输入合法端口（1-65535）或区间（如 8000-8005）'); return; }
+    if (!cfg.ports.some(x => String(x) === String(val))) cfg.ports.push(val);
+    $('newPort').value = '';
+    render();
+  };
+
+  $('saveBtn').onclick = async () => {
+    cfg.enabled = $('enabled').checked;
+    cfg.proto = $('proto').value;
+    cfg.addr_scope = $('addr_scope').value;
+    cfg.scope = $('scope').value;
+    const s = await window.xnusu.setConfig(cfg);
+    if (!s || !s.ok) { setOut('保存失败: ' + JSON.stringify(s)); return; }
+    const r = await window.xnusu.runAction(['sync']);
+    setOut((r && r.output) ? r.output : JSON.stringify(r));
+  };
+
+  $('statusBtn').onclick = async () => {
+    const r = await window.xnusu.runAction(['status']);
+    setOut((r && r.output) ? r.output : JSON.stringify(r));
+  };
+
+  $('resetBtn').onclick = async () => {
+    const r = await window.xnusu.runAction(['reset']);
+    const loaded = await window.xnusu.getConfig();
+    if (loaded && Array.isArray(loaded.ports)) cfg = loaded;
+    render();
+    setOut((r && r.output) ? r.output : JSON.stringify(r));
+  };
+
+  async function init() {
+    if (!window.xnusu) { setOut('未检测到 XnuSU Bridge'); return; }
+    const env = await window.xnusu.getEnv();
+    const loaded = await window.xnusu.getConfig();
+    if (loaded && Array.isArray(loaded.ports)) cfg = loaded;
+    render();
+    setOut('已连接 module=' + env.moduleId + ' os=' + env.osBuild + ' safeMode=' + env.safeMode);
+  }
+  init();
+})();
+</script>
+</body>
+</html>

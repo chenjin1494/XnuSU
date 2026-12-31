@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>硬件伪装 (Hardware Spoof)</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f6f9; --card:#ffffff; --fg:#111827; --sub:#64748b; --bd:#e2e8f0; --acc:#0d9488; --warn-bg:#fff7ed; --warn-fg:#9a3412; --warn-bd:#fed7aa; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f172a; --card:#1e293b; --fg:#f1f5f9; --sub:#94a3b8; --bd:#334155; --acc:#14b8a6; --warn-bg:#431407; --warn-fg:#fdba74; --warn-bd:#9a3412; }
+  }
+  body { margin:0; padding:16px; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; background:var(--bg); color:var(--fg); }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:14px; padding:14px 16px; margin-bottom:12px; }
+  h1 { font-size:18px; margin:0 0 6px; }
+  h2 { font-size:14px; margin:0 0 10px; color:var(--sub); font-weight:600; }
+  p.sub { font-size:12px; color:var(--sub); margin:0 0 10px; line-height:1.5; }
+  .banner { background:var(--warn-bg); color:var(--warn-fg); border:1px solid var(--warn-bd); border-radius:10px; padding:8px 12px; font-size:12px; margin-top:8px; display:none; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:8px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:8px; }
+  label.chk { display:flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; }
+  select, input[type=text], input[type=number] { background:var(--bg); color:var(--fg); border:1px solid var(--bd); border-radius:8px; padding:6px 10px; font-size:13px; }
+  input.wide { flex:1; min-width:160px; }
+  button { background:var(--acc); color:#fff; border:none; border-radius:8px; padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+  button.sec { background:transparent; color:var(--fg); border:1px solid var(--bd); }
+  button.danger { background:#ef4444; }
+  .pills { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; background:rgba(13,148,136,0.14); color:var(--acc); font-size:12px; font-weight:600; }
+  .pill button { background:transparent; color:inherit; padding:0 2px; font-size:14px; line-height:1; }
+  .spec-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(185px,1fr)); gap:8px; }
+  .field { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--sub); }
+  .field input { width:100%; box-sizing:border-box; }
+  pre { background:#0b1220; color:#e2e8f0; border-radius:10px; padding:10px 12px; font-size:11px; overflow:auto; max-height:140px; margin:8px 0 0; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>硬件伪装 (Hardware Spoof)</h1>
+  <p class="sub">基于 XnuSU 零注入内核层与 NativeMetal 协同，无需向目标 App 注入 dylib。覆盖 HW-03/06/07/10/13..21/30/31，默认对齐本机 iPad17,3 并自动豁免 root 与系统守护进程。</p>
+  <div class="row">
+    <label class="chk"><input type="checkbox" id="enabled" checked> 启用硬件伪装</label>
+    <span>机型预设</span>
+    <select id="preset"></select>
+    <span>作用域</span>
+    <select id="scope">
+      <option value="third-party">仅第三方 App（推荐）</option>
+      <option value="all">全部非豁免进程</option>
+      <option value="rule">指定白名单规则</option>
+    </select>
+  </div>
+  <div id="mgWarn" class="banner">提示：跨机型切换会同步修改 sysctl / uname / IOKit / Metal 标识；因零注入不改只读 MobileGestalt 缓存，EnvCheck 的 HW-15/HW-16 可能提示两路交叉差异。切回本机 iPad17,3 可恢复全绿一致。</div>
+</div>
+
+<div class="card">
+  <h2>分项伪装开关</h2>
+  <div class="grid">
+    <label class="chk"><input type="checkbox" id="spoof_identity"> 机型与主板 (HW-03/15/16)</label>
+    <label class="chk"><input type="checkbox" id="spoof_cpu_mem"> CPU 与内存 (HW-03/19/31)</label>
+    <label class="chk"><input type="checkbox" id="spoof_cache"> 缓存层级 (HW-17)</label>
+    <label class="chk"><input type="checkbox" id="spoof_isa"> ARM ISA 标志 (HW-18)</label>
+    <label class="chk"><input type="checkbox" id="spoof_darwin"> Darwin 内核版本 (HW-10/13)</label>
+    <label class="chk"><input type="checkbox" id="spoof_iokit"> IOKit 属性清洗 (HW-06)</label>
+    <label class="chk"><input type="checkbox" id="spoof_gpu_name"> GPU 名称伪装 (HW-07)</label>
+    <label class="chk"><input type="checkbox" id="spoof_clock"> ARM64 时钟同步 (HW-04 可选，含 trap 开销)</label>
+    <label class="chk"><input type="checkbox" id="spoof_storage"> 存储档位对齐 (HW-14 可选)</label>
+    <label class="chk"><input type="checkbox" id="spoof_gpu_family"> GPU Family 白名单 (HW-20/21)</label>
+  </div>
+</div>
+
+<div class="card">
+  <h2>GPU Family 白名单 App（防 3D 游戏误伤）</h2>
+  <p class="sub">仅列表内 App（Signing ID 或进程名，如 com.unixnu.iOSEnvCheck）会看到伪装的 Apple GPU Family，避免影响星穹铁道/三角洲行动等游戏渲染。</p>
+  <div class="row">
+    <input type="text" id="appInput" class="wide" placeholder="输入 Bundle/Signing ID，如 com.unixnu.iOSEnvCheck">
+    <button id="addAppBtn">添加</button>
+  </div>
+  <div class="pills" id="appPills"></div>
+</div>
+
+<div class="card">
+  <h2>当前生效参数（支持逐项微调）</h2>
+  <div class="spec-grid">
+    <div class="field">hw.machine<input type="text" id="f_machine"></div>
+    <div class="field">hw.model<input type="text" id="f_model"></div>
+    <div class="field">platform<input type="text" id="f_platform"></div>
+    <div class="field">kern.osrelease<input type="text" id="f_osrelease"></div>
+    <div class="field">CPU 总核 / P / E<div class="row" style="margin:0"><input type="number" id="f_ncpu" style="width:52px"><input type="number" id="f_pcores" style="width:48px"><input type="number" id="f_ecores" style="width:48px"></div></div>
+    <div class="field">hw.memsize (字节)<input type="number" id="f_memsize"></div>
+    <div class="field">GPU 名称<input type="text" id="f_gpu_name"></div>
+    <div class="field">GPU Family (2..10)<input type="number" id="f_gpu_family" min="2" max="10"></div>
+    <div class="field">存储档位 (GB)<select id="f_storage"><option value="0">保持真实</option><option value="128">128 GB</option><option value="256">256 GB</option><option value="512">512 GB</option><option value="1024">1024 GB</option><option value="2048">2048 GB</option></select></div>
+  </div>
+  <div class="field" style="margin-top:8px">kern.version<input type="text" id="f_kern_version"></div>
+  <div class="row" style="margin-top:12px">
+    <button id="saveBtn">保存并同步到内核</button>
+    <button class="sec" id="statusBtn">查看状态</button>
+    <button class="danger" id="resetBtn">恢复默认预设</button>
+  </div>
+  <pre id="log">正在读取配置...</pre>
+</div>
+
+<script>
+const PRESETS = {
+  ipad17_3_m5:    { label:"iPad Pro 13\" M5 (本机推荐)", hw_machine:"iPad17,3", hw_model:"J820AP", hw_platform:"t8142", osrelease:"26.3.0", kern_version:"Darwin Kernel Version 26.3.0: Tue Dec  9 02:14:22 PST 2026; root:xnu-12377.61.1~1/RELEASE_ARM64_T8142", memsize:11993694208, ncpu:9, p_cores:3, e_cores:6, l1i_bytes:131072, l1d_bytes:65536, l2_bytes:6291456, storage_tier_gb:256, gpu_family:10, gpu_name:"Apple M5 GPU", gpu_product:"Apple M5 GPU", gpu_vendor:"Apple" },
+  ipad17_1_m5:    { label:"iPad Pro 11\" M5", hw_machine:"iPad17,1", hw_model:"J817AP", hw_platform:"t8142", osrelease:"26.3.0", kern_version:"Darwin Kernel Version 26.3.0: Tue Dec  9 02:14:22 PST 2026; root:xnu-12377.61.1~1/RELEASE_ARM64_T8142", memsize:12079595520, ncpu:9, p_cores:3, e_cores:6, l1i_bytes:131072, l1d_bytes:65536, l2_bytes:6291456, storage_tier_gb:256, gpu_family:10, gpu_name:"Apple M5 GPU", gpu_product:"Apple M5 GPU", gpu_vendor:"Apple" },
+  ipad16_5_m4:    { label:"iPad Pro 13\" M4", hw_machine:"iPad16,5", hw_model:"J720AP", hw_platform:"t8132", osrelease:"26.3.0", kern_version:"Darwin Kernel Version 26.3.0: Tue Dec  9 02:14:22 PST 2026; root:xnu-12377.61.1~1/RELEASE_ARM64_T8142".replace("T8142","T8132"), memsize:7892002816, ncpu:9, p_cores:3, e_cores:6, l1i_bytes:131072, l1d_bytes:65536, l2_bytes:4194304, storage_tier_gb:256, gpu_family:9, gpu_name:"Apple M4 GPU", gpu_product:"Apple M4 GPU", gpu_vendor:"Apple" },
+  ipad16_3_m4:    { label:"iPad Pro 11\" M4", hw_machine:"iPad16,3", hw_model:"J717AP", hw_platform:"t8132", osrelease:"26.3.0", kern_version:"Darwin Kernel Version 26.3.0: Tue Dec  9 02:14:22 PST 2026; root:xnu-12377.61.1~1/RELEASE_ARM64_T8132", memsize:7827578880, ncpu:9, p_cores:3, e_cores:6, l1i_bytes:131072, l1d_bytes:65536, l2_bytes:4194304, storage_tier_gb:256, gpu_family:9, gpu_name:"Apple M4 GPU", gpu_product:"Apple M4 GPU", gpu_vendor:"Apple" },
+  ipad14_5_m2:    { label:"iPad Pro 12.9\" M2", hw_machine:"iPad14,5", hw_model:"J620AP", hw_platform:"t8112", osrelease:"26.3.0", kern_version:"Darwin Kernel Version 26.3.0: Tue Dec  9 02:14:22 PST 2026; root:xnu-12377.61.1~1/RELEASE_ARM64_T8112", memsize:7881265152, ncpu:8, p_cores:4, e_cores:4, l1i_bytes:131072, l1d_bytes:65536, l2_bytes:4194304, storage_tier_gb:256, gpu_family:8, gpu_name:"Apple M2 GPU", gpu_product:"Apple M2 GPU", gpu_vendor:"Apple" },
+  ipad14_3_m2:    { label:"iPad Pro 11\" M2", hw_machine:"iPad14,3", hw_model:"J617AP", hw_platform:"t8112", osrelease:"26.3.0", kern_version:"Darwin Kernel Version 26.3.0: Tue Dec  9 02:14:22 PST 2026; root:xnu-12377.61.1~1/RELEASE_ARM64_T8112", memsize:7902740480, ncpu:8, p_cores:4, e_cores:4, l1i_bytes:131072, l1d_bytes:65536, l2_bytes:4194304, storage_tier_gb:256, gpu_family:8, gpu_name:"Apple M2 GPU", gpu_product:"Apple M2 GPU", gpu_vendor:"Apple" },
+  iphone17_1_a18p:{ label:"iPhone 16 Pro (A18 Pro)", hw_machine:"iPhone17,1", hw_model:"D93AP", hw_platform:"t8140", osrelease:"26.3.0", kern_version:"Darwin Kernel Version 26.3.0: Tue Dec  9 02:14:22 PST 2026; root:xnu-12377.61.1~1/RELEASE_ARM64_T8140", memsize:8042323968, ncpu:6, p_cores:2, e_cores:4, l1i_bytes:131072, l1d_bytes:65536, l2_bytes:4194304, storage_tier_gb:256, gpu_family:9, gpu_name:"Apple A18 Pro GPU", gpu_product:"Apple A18 Pro GPU", gpu_vendor:"Apple" },
+  iphone17_2_a18p:{ label:"iPhone 16 Pro Max (A18 Pro)", hw_machine:"iPhone17,2", hw_model:"D94AP", hw_platform:"t8140", osrelease:"26.3.0", kern_version:"Darwin Kernel Version 26.3.0: Tue Dec  9 02:14:22 PST 2026; root:xnu-12377.61.1~1/RELEASE_ARM64_T8140", memsize:7988637696, ncpu:6, p_cores:2, e_cores:4, l1i_bytes:131072, l1d_bytes:65536, l2_bytes:4194304, storage_tier_gb:256, gpu_family:9, gpu_name:"Apple A18 Pro GPU", gpu_product:"Apple A18 Pro GPU", gpu_vendor:"Apple" }
+};
+const FLAGS = ["spoof_identity","spoof_cpu_mem","spoof_cache","spoof_isa","spoof_darwin","spoof_iokit","spoof_storage","spoof_gpu_name","spoof_gpu_family","spoof_clock"];
+const $ = id => document.getElementById(id);
+let state = Object.assign({ enabled:true, preset:"ipad17_3_m5", scope:"third-party", target_rule_id:0, spoof_identity:true, spoof_cpu_mem:true, spoof_cache:true, spoof_isa:true, spoof_darwin:true, spoof_iokit:true, spoof_storage:false, spoof_gpu_name:true, spoof_gpu_family:false, spoof_clock:false, gpu_family_apps:[] }, PRESETS.ipad17_3_m5);
+
+const sel = $("preset");
+Object.keys(PRESETS).forEach(k => { const o = document.createElement("option"); o.value = k; o.textContent = PRESETS[k].label; sel.appendChild(o); });
+
+function render() {
+  $("enabled").checked = !!state.enabled;
+  $("preset").value = PRESETS[state.preset] ? state.preset : "ipad17_3_m5";
+  $("scope").value = state.scope || "third-party";
+  FLAGS.forEach(k => { $(k).checked = !!state[k]; });
+  $("f_machine").value = state.hw_machine || "";
+  $("f_model").value = state.hw_model || "";
+  $("f_platform").value = state.hw_platform || "";
+  $("f_osrelease").value = state.osrelease || "";
+  $("f_kern_version").value = state.kern_version || "";
+  $("f_ncpu").value = state.ncpu || 9;
+  $("f_pcores").value = state.p_cores || 3;
+  $("f_ecores").value = state.e_cores || 6;
+  $("f_memsize").value = state.memsize || 11993694208;
+  $("f_gpu_name").value = state.gpu_name || "";
+  $("f_gpu_family").value = state.gpu_family || 10;
+  $("f_storage").value = String(state.storage_tier_gb || 0);
+  $("mgWarn").style.display = (state.hw_machine && state.hw_machine !== "iPad17,3") ? "block" : "none";
+  const box = $("appPills"); box.innerHTML = "";
+  (state.gpu_family_apps || []).forEach((app, idx) => {
+    const sp = document.createElement("span"); sp.className = "pill";
+    sp.textContent = app;
+    const b = document.createElement("button"); b.textContent = "×";
+    b.onclick = () => { state.gpu_family_apps.splice(idx, 1); render(); };
+    sp.appendChild(b); box.appendChild(sp);
+  });
+}
+
+function collect() {
+  state.enabled = $("enabled").checked;
+  state.preset = $("preset").value;
+  state.scope = $("scope").value;
+  FLAGS.forEach(k => { state[k] = $(k).checked; });
+  state.hw_machine = $("f_machine").value.trim();
+  state.hw_model = $("f_model").value.trim();
+  state.hw_platform = $("f_platform").value.trim();
+  state.osrelease = $("f_osrelease").value.trim();
+  state.kern_version = $("f_kern_version").value.trim();
+  state.ncpu = parseInt($("f_ncpu").value, 10) || 9;
+  state.p_cores = parseInt($("f_pcores").value, 10) || 0;
+  state.e_cores = parseInt($("f_ecores").value, 10) || 0;
+  state.memsize = parseInt($("f_memsize").value, 10) || 11993694208;
+  state.gpu_name = $("f_gpu_name").value.trim();
+  state.gpu_product = state.gpu_name;
+  state.gpu_family = parseInt($("f_gpu_family").value, 10) || 10;
+  state.storage_tier_gb = parseInt($("f_storage").value, 10) || 0;
+}
+
+$("preset").onchange = () => {
+  const p = PRESETS[$("preset").value];
+  if (p) { state = Object.assign(state, p, { preset: $("preset").value }); render(); }
+};
+$("addAppBtn").onclick = () => {
+  const v = $("appInput").value.trim();
+  if (!v) return;
+  if (!Array.isArray(state.gpu_family_apps)) state.gpu_family_apps = [];
+  if (!state.gpu_family_apps.includes(v)) state.gpu_family_apps.push(v);
+  state.spoof_gpu_family = true;
+  $("appInput").value = "";
+  render();
+};
+$("saveBtn").onclick = async () => {
+  collect();
+  try {
+    await window.xnusu.setConfig(JSON.stringify(state, null, 2));
+    const res = await window.xnusu.runAction("sync");
+    $("log").textContent = (res && res.output) ? res.output : "已同步到内核";
+  } catch (e) { $("log").textContent = "保存失败: " + e; }
+};
+$("statusBtn").onclick = async () => {
+  try {
+    const res = await window.xnusu.runAction("status");
+    $("log").textContent = (res && res.output) ? res.output : JSON.stringify(res);
+  } catch (e) { $("log").textContent = "查询失败: " + e; }
+};
+$("resetBtn").onclick = async () => {
+  try {
+    const res = await window.xnusu.runAction("reset");
+    await boot();
+    $("log").textContent = (res && res.output) ? res.output : "已恢复默认预设";
+  } catch (e) { $("log").textContent = "重置失败: " + e; }
+};
+
+async function boot() {
+  try {
+    const env = await window.xnusu.getEnv();
+    const raw = await window.xnusu.getConfig();
+    if (raw && raw.trim()) {
+      const parsed = JSON.parse(raw);
+      const base = PRESETS[parsed.preset] || PRESETS.ipad17_3_m5;
+      state = Object.assign({}, base, state, parsed);
+    }
+    render();
+    $("log").textContent = "已就绪: module=" + (env.module_id || "hw-spoof") + " os=" + (env.os_build || "24C101") + " safemode=" + env.safe_mode;
+  } catch (e) { render(); $("log").textContent = "初始化完成（预览）: " + e; }
+}
+boot();
+</script>
+</body>
+</html>

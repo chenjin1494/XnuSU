@@ -56,6 +56,11 @@ typedef struct {
     char allow_file[PATH_MAX];
     char overlay_file[PATH_MAX];
     char tweaks_file[PATH_MAX];
+    char ports_file[PATH_MAX];
+    char hideprocs_file[PATH_MAX];
+    char hidesysctl_file[PATH_MAX];
+    char hwspoof_file[PATH_MAX];
+    char roothide_file[PATH_MAX];
     char modules_dir[PATH_MAX];
     char moddata_dir[PATH_MAX];
     char staging_dir[PATH_MAX];
@@ -128,6 +133,11 @@ static void init_cfg_paths(daemon_cfg_t *cfg, const char *root) {
     snprintf(cfg->allow_file, sizeof(cfg->allow_file), "%s/allowlist.bin", root);
     snprintf(cfg->overlay_file, sizeof(cfg->overlay_file), "%s/overlays.bin", root);
     snprintf(cfg->tweaks_file, sizeof(cfg->tweaks_file), "%s/tweaks.bin", root);
+    snprintf(cfg->ports_file, sizeof(cfg->ports_file), "%s/ports.bin", root);
+    snprintf(cfg->hideprocs_file, sizeof(cfg->hideprocs_file), "%s/hideprocs.bin", root);
+    snprintf(cfg->hidesysctl_file, sizeof(cfg->hidesysctl_file), "%s/hidesysctl.bin", root);
+    snprintf(cfg->hwspoof_file, sizeof(cfg->hwspoof_file), "%s/hwspoof.bin", root);
+    snprintf(cfg->roothide_file, sizeof(cfg->roothide_file), "%s/roothide.bin", root);
     snprintf(cfg->modules_dir, sizeof(cfg->modules_dir), "%s/modules", root);
     snprintf(cfg->moddata_dir, sizeof(cfg->moddata_dir), "%s/moddata", root);
     snprintf(cfg->staging_dir, sizeof(cfg->staging_dir), "%s/var/staging", root);
@@ -534,11 +544,162 @@ static pid_t spawn_hook(const char *mdir, const char *stage_name, const char *mo
     return -1;
 }
 
+static bool module_id_allowed_in_stealth(
+    const char *mod_id,
+    const xnusu_module_meta_t *mods,
+    uint32_t mod_count,
+    bool safe_mode) {
+    if (safe_mode) return false;
+    if (!mod_id || mod_id[0] == '\0' || strcmp(mod_id, "cli") == 0) return true;
+    for (uint32_t i = 0; i < mod_count; i++) {
+        if (strcmp(mods[i].id, mod_id) == 0) {
+            return xnusu_module_is_active(&mods[i], safe_mode);
+        }
+    }
+    return false;
+}
+
+static void load_stealth_tables(
+    const daemon_cfg_t *cfg,
+    const xnusu_module_meta_t *mods,
+    uint32_t mod_count,
+    bool safe_mode,
+    xnusu_port_table_t *out_ports,
+    xnusu_hide_proc_table_t *out_hprocs,
+    xnusu_hide_sysctl_table_t *out_hsys,
+    xnusu_hw_spoof_cfg_t *out_hw,
+    xnusu_roothide_cfg_t *out_rh) {
+    xnusu_port_init(out_ports);
+    xnusu_hide_proc_init(out_hprocs);
+    xnusu_hide_sysctl_init(out_hsys);
+    if (out_hw) xnusu_hw_spoof_init(out_hw);
+    if (out_rh) xnusu_roothide_init(out_rh);
+
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (xnusu_fs_read_file(cfg->ports_file, XNUSU_MAX_PAYLOAD, &buf, &len) == XNUSU_ERR_OK) {
+        xnusu_port_table_t raw;
+        if (xnusu_decode_ports(buf, len, &raw) == XNUSU_ERR_OK) {
+            for (uint32_t i = 0; i < raw.rule_count; i++) {
+                if (module_id_allowed_in_stealth(raw.rules[i].module_id, mods, mod_count, safe_mode)) {
+                    (void)xnusu_port_add_rule(out_ports, &raw.rules[i]);
+                }
+            }
+        }
+        free(buf);
+    }
+    buf = NULL; len = 0;
+    if (xnusu_fs_read_file(cfg->hideprocs_file, XNUSU_MAX_PAYLOAD, &buf, &len) == XNUSU_ERR_OK) {
+        xnusu_hide_proc_table_t raw;
+        if (xnusu_decode_hide_procs(buf, len, &raw) == XNUSU_ERR_OK) {
+            for (uint32_t i = 0; i < raw.rule_count; i++) {
+                if (module_id_allowed_in_stealth(raw.rules[i].module_id, mods, mod_count, safe_mode)) {
+                    (void)xnusu_hide_proc_add_rule(out_hprocs, &raw.rules[i]);
+                }
+            }
+        }
+        free(buf);
+    }
+    buf = NULL; len = 0;
+    if (xnusu_fs_read_file(cfg->hidesysctl_file, XNUSU_MAX_PAYLOAD, &buf, &len) == XNUSU_ERR_OK) {
+        xnusu_hide_sysctl_table_t raw;
+        if (xnusu_decode_hide_sysctls(buf, len, &raw) == XNUSU_ERR_OK) {
+            for (uint32_t i = 0; i < raw.rule_count; i++) {
+                if (module_id_allowed_in_stealth(raw.rules[i].module_id, mods, mod_count, safe_mode)) {
+                    (void)xnusu_hide_sysctl_add_rule(out_hsys, &raw.rules[i]);
+                }
+            }
+        }
+        free(buf);
+    }
+    if (out_hw) {
+        buf = NULL; len = 0;
+        if (xnusu_fs_read_file(cfg->hwspoof_file, XNUSU_MAX_PAYLOAD, &buf, &len) == XNUSU_ERR_OK) {
+            xnusu_hw_spoof_cfg_t raw;
+            if (xnusu_decode_hw_spoof(buf, len, &raw) == XNUSU_ERR_OK &&
+                raw.enabled != 0 && !safe_mode &&
+                module_id_allowed_in_stealth(raw.module_id, mods, mod_count, safe_mode)) {
+                *out_hw = raw;
+            }
+            free(buf);
+        }
+    }
+    if (out_rh) {
+        buf = NULL; len = 0;
+        if (xnusu_fs_read_file(cfg->roothide_file, XNUSU_MAX_PAYLOAD, &buf, &len) == XNUSU_ERR_OK) {
+            xnusu_roothide_cfg_t raw;
+            if (xnusu_decode_roothide(buf, len, &raw) == XNUSU_ERR_OK &&
+                raw.enabled != 0 && !safe_mode &&
+                module_id_allowed_in_stealth(raw.module_id, mods, mod_count, safe_mode)) {
+                *out_rh = raw;
+            }
+            free(buf);
+        }
+    }
+}
+
+static void sync_stealth_tables(
+    xnusu_kctl_t *kc,
+    const xnusu_port_table_t *ports,
+    const xnusu_hide_proc_table_t *hprocs,
+    const xnusu_hide_sysctl_table_t *hsys,
+    const xnusu_hw_spoof_cfg_t *hw,
+    const xnusu_roothide_cfg_t *rh) {
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (ports && xnusu_encode_ports(ports, &buf, &len) == XNUSU_ERR_OK) {
+        if (len <= XNUSU_MAX_PAYLOAD) {
+            int krc = xnusu_kctl_call(kc, XNUSU_CMD_SET_PORTS, buf, len, NULL, NULL, 0, NULL);
+            dlog("xnusud: synced ports (%u rules) rc=%d", ports->rule_count, krc);
+        }
+        free(buf);
+    }
+    buf = NULL; len = 0;
+    if (hprocs && xnusu_encode_hide_procs(hprocs, &buf, &len) == XNUSU_ERR_OK) {
+        if (len <= XNUSU_MAX_PAYLOAD) {
+            int krc = xnusu_kctl_call(kc, XNUSU_CMD_SET_HIDE_PROCS, buf, len, NULL, NULL, 0, NULL);
+            dlog("xnusud: synced hideprocs (%u rules) rc=%d", hprocs->rule_count, krc);
+        }
+        free(buf);
+    }
+    buf = NULL; len = 0;
+    if (hsys && xnusu_encode_hide_sysctls(hsys, &buf, &len) == XNUSU_ERR_OK) {
+        if (len <= XNUSU_MAX_PAYLOAD) {
+            int krc = xnusu_kctl_call(kc, XNUSU_CMD_SET_HIDE_SYSCTL, buf, len, NULL, NULL, 0, NULL);
+            dlog("xnusud: synced hidesysctl (%u rules) rc=%d", hsys->rule_count, krc);
+        }
+        free(buf);
+    }
+    buf = NULL; len = 0;
+    if (hw && xnusu_encode_hw_spoof(hw, &buf, &len) == XNUSU_ERR_OK) {
+        if (len <= XNUSU_MAX_PAYLOAD) {
+            int krc = xnusu_kctl_call(kc, XNUSU_CMD_SET_HWSPOOF, buf, len, NULL, NULL, 0, NULL);
+            dlog("xnusud: synced hwspoof (enabled=%u preset=%s flags=0x%x) rc=%d",
+                 hw->enabled, hw->preset_id, hw->flags, krc);
+        }
+        free(buf);
+    }
+    buf = NULL; len = 0;
+    if (rh && xnusu_encode_roothide(rh, &buf, &len) == XNUSU_ERR_OK) {
+        if (len <= XNUSU_MAX_PAYLOAD) {
+            int krc = xnusu_kctl_call(kc, XNUSU_CMD_SET_ROOTHIDE, buf, len, NULL, NULL, 0, NULL);
+            dlog("xnusud: synced roothide (enabled=%u mode=%u flags=0x%x apps=%u paths=%u) rc=%d",
+                 rh->enabled, rh->app_mode, rh->flags, rh->app_count, rh->custom_path_count, krc);
+        }
+        free(buf);
+    }
+}
+
 static void sync_kernel(
     const daemon_cfg_t *cfg,
     const xnusu_policy_table_t *allow,
     const xnusu_overlay_table_t *overlays,
     const xnusu_tweak_table_t *tweaks,
+    const xnusu_port_table_t *ports,
+    const xnusu_hide_proc_table_t *hprocs,
+    const xnusu_hide_sysctl_table_t *hsys,
+    const xnusu_hw_spoof_cfg_t *hw,
+    const xnusu_roothide_cfg_t *rh,
     const xnusu_recovery_state_t *st,
     bool mark_done) {
     if (cfg->no_kctl) return;
@@ -581,6 +742,8 @@ static void sync_kernel(
         }
         free(tbuf);
     }
+
+    sync_stealth_tables(&kc, ports, hprocs, hsys, hw, rh);
 
     if (mark_done) {
         int krc = xnusu_kctl_call(&kc, XNUSU_CMD_MARK_BOOT_COMPLETED, NULL, 0, NULL, NULL, 0, NULL);
@@ -761,11 +924,30 @@ static void stop_service_children(void) {
 }
 
 #if defined(__APPLE__)
+static bool diag_has_token(const char *diag, const char *token) {
+    if (!diag || !token || token[0] == '\0') return false;
+    size_t tlen = strlen(token);
+    const char *p = diag;
+    while ((p = strstr(p, token)) != NULL) {
+        bool left_ok = (p == diag) || p[-1] == ' ' || p[-1] == '\n' || p[-1] == '\t';
+        char r = p[tlen];
+        bool right_ok = (r == '\0' || r == ' ' || r == '\n' || r == '\t');
+        if (left_ok && right_ok) return true;
+        p += tlen;
+    }
+    return false;
+}
+
 static bool kernel_matches_preloaded(
     const daemon_cfg_t *cfg,
     const xnusu_policy_table_t *allow,
     const xnusu_overlay_table_t *overlays,
     const xnusu_tweak_table_t *tweaks,
+    const xnusu_port_table_t *ports,
+    const xnusu_hide_proc_table_t *hprocs,
+    const xnusu_hide_sysctl_table_t *hsys,
+    const xnusu_hw_spoof_cfg_t *hw,
+    const xnusu_roothide_cfg_t *rh,
     bool safe_mode) {
     if (cfg->no_kctl || safe_mode) return false;
     char diag[2048];
@@ -774,26 +956,31 @@ static bool kernel_matches_preloaded(
     if (sysctlbyname("kern.unixnu_xnusu_diag", diag, &dlen, NULL, 0) != 0) {
         return false;
     }
-    if (strstr(diag, "pre=1 ") == NULL) {
+    if (!diag_has_token(diag, "pre=1")) {
         return false;
     }
     /* On cold boot the very first exec of SpringBoard can see csvnode_get_blob()==NULL
      * (sb_exec=1/0 r=2 / injects=0) even when rules were preloaded. Only skip the
      * one-shot restart if SpringBoard was actually injected on its initial exec. */
-    if (strstr(diag, "sb_exec=1/0 ") != NULL || strstr(diag, "injects=0 ") != NULL) {
+    if (diag_has_token(diag, "sb_exec=1/0") || diag_has_token(diag, "injects=0")) {
         dlog("xnusud: kernel preloaded but initial SpringBoard exec was not injected; allowing one-shot restart");
         return false;
     }
     xnusu_kctl_t kc;
     if (xnusu_kctl_open(&kc) != XNUSU_ERR_OK) return false;
     bool ok = false;
-    uint8_t *abuf = NULL, *obuf = NULL, *tbuf = NULL;
-    size_t alen = 0, olen = 0, tlen = 0;
+    uint8_t *abuf = NULL, *obuf = NULL, *tbuf = NULL, *pbuf = NULL, *hpbuf = NULL, *hsbuf = NULL, *hwbuf = NULL, *rhbuf = NULL;
+    size_t alen = 0, olen = 0, tlen = 0, plen = 0, hplen = 0, hslen = 0, hwlen = 0, rhlen = 0;
     uint8_t *krx = (uint8_t *)malloc(XNUSU_MAX_PAYLOAD);
     if (!krx) goto done;
     if (xnusu_encode_allowlist(allow, &abuf, &alen) != XNUSU_ERR_OK) goto done;
     if (xnusu_encode_overlays(overlays, &obuf, &olen) != XNUSU_ERR_OK) goto done;
     if (xnusu_encode_tweaks(tweaks, &tbuf, &tlen) != XNUSU_ERR_OK) goto done;
+    if (xnusu_encode_ports(ports, &pbuf, &plen) != XNUSU_ERR_OK) goto done;
+    if (xnusu_encode_hide_procs(hprocs, &hpbuf, &hplen) != XNUSU_ERR_OK) goto done;
+    if (xnusu_encode_hide_sysctls(hsys, &hsbuf, &hslen) != XNUSU_ERR_OK) goto done;
+    if (xnusu_encode_hw_spoof(hw, &hwbuf, &hwlen) != XNUSU_ERR_OK) goto done;
+    if (xnusu_encode_roothide(rh, &rhbuf, &rhlen) != XNUSU_ERR_OK) goto done;
     size_t klen = 0;
     if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_ALLOWLIST, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
         klen != alen || memcmp(krx, abuf, alen) != 0) goto done;
@@ -801,11 +988,26 @@ static bool kernel_matches_preloaded(
         klen != olen || memcmp(krx, obuf, olen) != 0) goto done;
     if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_TWEAK_FILTERS, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
         klen != tlen || memcmp(krx, tbuf, tlen) != 0) goto done;
+    if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_PORTS, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
+        klen != plen || memcmp(krx, pbuf, plen) != 0) goto done;
+    if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_HIDE_PROCS, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
+        klen != hplen || memcmp(krx, hpbuf, hplen) != 0) goto done;
+    if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_HIDE_SYSCTL, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
+        klen != hslen || memcmp(krx, hsbuf, hslen) != 0) goto done;
+    if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_HWSPOOF, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
+        klen != hwlen || memcmp(krx, hwbuf, hwlen) != 0) goto done;
+    if (xnusu_kctl_call(&kc, XNUSU_CMD_GET_ROOTHIDE, NULL, 0, NULL, krx, XNUSU_MAX_PAYLOAD, &klen) != XNUSU_ERR_OK ||
+        klen != rhlen || memcmp(krx, rhbuf, rhlen) != 0) goto done;
     ok = true;
 done:
     free(abuf);
     free(obuf);
     free(tbuf);
+    free(pbuf);
+    free(hpbuf);
+    free(hsbuf);
+    free(hwbuf);
+    free(rhbuf);
     free(krx);
     xnusu_kctl_close(&kc);
     return ok;
@@ -889,7 +1091,18 @@ static void maybe_restart_springboard_once(
     if (sb_pid <= 1) return;
     bool started_early = (sb_start.tv_sec < sync_tv->tv_sec) ||
         (sb_start.tv_sec == sync_tv->tv_sec && sb_start.tv_usec < sync_tv->tv_usec);
-    if (!started_early) return;
+    bool uninjected = false;
+    {
+        char diag[2048];
+        size_t dlen = sizeof(diag) - 1u;
+        memset(diag, 0, sizeof(diag));
+        if (sysctlbyname("kern.unixnu_xnusu_diag", diag, &dlen, NULL, 0) == 0) {
+            if (strstr(diag, "sb_exec=1/0 ") != NULL || strstr(diag, "injects=0 ") != NULL) {
+                uninjected = true;
+            }
+        }
+    }
+    if (!started_early && !uninjected) return;
 
     char btext[32];
     int bn = snprintf(btext, sizeof(btext), "%lld\n", (long long)boottv.tv_sec);
@@ -898,8 +1111,8 @@ static void maybe_restart_springboard_once(
         (void)xnusu_fs_write_atomic(marker, (const uint8_t *)btext, (size_t)bn, 0600);
     }
     if (kill(sb_pid, SIGTERM) == 0) {
-        dlog("xnusud: restarted SpringBoard pid=%d once for boot=%lld (started before rules synced)",
-             (int)sb_pid, (long long)boottv.tv_sec);
+        dlog("xnusud: restarted SpringBoard pid=%d once for boot=%lld (early=%d uninjected=%d)",
+             (int)sb_pid, (long long)boottv.tv_sec, started_early ? 1 : 0, uninjected ? 1 : 0);
     } else {
         dlog("xnusud: failed to restart SpringBoard pid=%d errno=%d", (int)sb_pid, errno);
     }
@@ -1472,20 +1685,27 @@ int main(int argc, char **argv) {
     xnusu_module_meta_t mods[XNUSU_MAX_MODULES];
     xnusu_overlay_table_t overlays;
     xnusu_tweak_table_t tweaks;
+    xnusu_port_table_t ports;
+    xnusu_hide_proc_table_t hprocs;
+    xnusu_hide_sysctl_table_t hsys;
+    xnusu_hw_spoof_cfg_t hw;
+    xnusu_roothide_cfg_t rh;
     bool safe_mode = !xnusu_recovery_modules_allowed(&rstate);
     uint32_t mod_count = scan_modules(&cfg, safe_mode, mods, &overlays, &tweaks);
+    load_stealth_tables(&cfg, mods, mod_count, safe_mode, &ports, &hprocs, &hsys, &hw, &rh);
     persist_overlay_snapshot(&cfg, &overlays);
     persist_tweak_snapshot(&cfg, &tweaks);
     persist_tweak_manifest(&cfg, mods, mod_count, safe_mode);
-    dlog("xnusud: safe_mode=%d reason=%u attempts=%u rules=%u mods=%u overlays=%u tweak_filters=%u",
+    dlog("xnusud: safe_mode=%d reason=%u attempts=%u rules=%u mods=%u overlays=%u tweak_filters=%u ports=%u hprocs=%u hsys=%u hw=%u rh=%u",
          safe_mode ? 1 : 0, rstate.safe_mode_reason, rstate.boot_attempts,
-         allow.rule_count, mod_count, overlays.rule_count, tweaks.rule_count);
+         allow.rule_count, mod_count, overlays.rule_count, tweaks.rule_count,
+         ports.rule_count, hprocs.rule_count, hsys.rule_count, hw.enabled, rh.enabled);
 
     bool preloaded_exact = false;
 #if defined(__APPLE__)
-    preloaded_exact = kernel_matches_preloaded(&cfg, &allow, &overlays, &tweaks, safe_mode);
+    preloaded_exact = kernel_matches_preloaded(&cfg, &allow, &overlays, &tweaks, &ports, &hprocs, &hsys, &hw, &rh, safe_mode);
 #endif
-    sync_kernel(&cfg, &allow, &overlays, &tweaks, &rstate, false);
+    sync_kernel(&cfg, &allow, &overlays, &tweaks, &ports, &hprocs, &hsys, &hw, &rh, &rstate, false);
 #if defined(__APPLE__)
     struct timeval sync_tv = { 0, 0 };
     (void)gettimeofday(&sync_tv, NULL);
@@ -1494,11 +1714,12 @@ int main(int argc, char **argv) {
     run_stage(&cfg, mods, mod_count, safe_mode, "post-fs-data", XNUSU_MOD_FLAG_POST_FS_DATA, true, kq);
     run_stage(&cfg, mods, mod_count, safe_mode, "service", XNUSU_MOD_FLAG_SERVICE, false, kq);
     run_stage(&cfg, mods, mod_count, safe_mode, "boot-completed", XNUSU_MOD_FLAG_BOOT_COMPLETE, true, kq);
+    load_stealth_tables(&cfg, mods, mod_count, safe_mode, &ports, &hprocs, &hsys, &hw, &rh);
 
     if (cfg.mark_done) {
         xnusu_recovery_mark_boot_completed(&rstate);
         save_state(&cfg, &rstate);
-        sync_kernel(&cfg, &allow, &overlays, &tweaks, &rstate, true);
+        sync_kernel(&cfg, &allow, &overlays, &tweaks, &ports, &hprocs, &hsys, &hw, &rh, &rstate, true);
     }
 #if defined(__APPLE__)
     maybe_restart_springboard_once(&cfg, &allow, &tweaks, safe_mode, preloaded_exact, &sync_tv);
@@ -1535,12 +1756,14 @@ int main(int argc, char **argv) {
             load_or_init_state(&cfg, &rstate);
             safe_mode = !xnusu_recovery_modules_allowed(&rstate) || file_exists(cfg.safe_file);
             mod_count = scan_modules(&cfg, safe_mode, mods, &overlays, &tweaks);
+            load_stealth_tables(&cfg, mods, mod_count, safe_mode, &ports, &hprocs, &hsys, &hw, &rh);
             persist_overlay_snapshot(&cfg, &overlays);
             persist_tweak_snapshot(&cfg, &tweaks);
             persist_tweak_manifest(&cfg, mods, mod_count, safe_mode);
-            sync_kernel(&cfg, &allow, &overlays, &tweaks, &rstate, false);
-            dlog("xnusud: reloaded rules=%u mods=%u overlays=%u tweak_filters=%u safe=%d",
-                 allow.rule_count, mod_count, overlays.rule_count, tweaks.rule_count, safe_mode ? 1 : 0);
+            sync_kernel(&cfg, &allow, &overlays, &tweaks, &ports, &hprocs, &hsys, &hw, &rh, &rstate, false);
+            dlog("xnusud: reloaded rules=%u mods=%u overlays=%u tweak_filters=%u ports=%u hprocs=%u hsys=%u hw=%u rh=%u safe=%d",
+                 allow.rule_count, mod_count, overlays.rule_count, tweaks.rule_count,
+                 ports.rule_count, hprocs.rule_count, hsys.rule_count, hw.enabled, rh.enabled, safe_mode ? 1 : 0);
             push_log_tail_to_kernel(&cfg);
         }
 #if defined(__APPLE__)

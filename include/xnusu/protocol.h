@@ -41,6 +41,16 @@ typedef enum {
     XNUSU_CMD_RPC_FETCH           = 22,
     XNUSU_CMD_BLOB_PUT_CHUNK      = 23,
     XNUSU_CMD_BLOB_GET_CHUNK      = 24,
+    XNUSU_CMD_SET_PORTS           = 25,
+    XNUSU_CMD_GET_PORTS           = 26,
+    XNUSU_CMD_SET_HIDE_PROCS      = 27,
+    XNUSU_CMD_GET_HIDE_PROCS      = 28,
+    XNUSU_CMD_SET_HIDE_SYSCTL     = 29,
+    XNUSU_CMD_GET_HIDE_SYSCTL     = 30,
+    XNUSU_CMD_SET_HWSPOOF         = 31,
+    XNUSU_CMD_GET_HWSPOOF         = 32,
+    XNUSU_CMD_SET_ROOTHIDE        = 33,
+    XNUSU_CMD_GET_ROOTHIDE        = 34,
 } xnusu_cmd_t;
 
 typedef enum {
@@ -206,6 +216,11 @@ int      xnusu_validate_hdr_and_payload(const xnusu_msg_hdr_t *hdr, const uint8_
 #define XNUSU_FILE_MAGIC_OVERLAY   0x58534F56u /* "XSOV" */
 #define XNUSU_FILE_MAGIC_STATE     0x58535354u /* "XSST" */
 #define XNUSU_FILE_MAGIC_TWEAKS    0x58535446u /* "XSTF" */
+#define XNUSU_FILE_MAGIC_PORTS     0x58535048u /* "XSPH" */
+#define XNUSU_FILE_MAGIC_HIDEPROCS 0x58534850u /* "XSHP" */
+#define XNUSU_FILE_MAGIC_HIDESYS   0x58534853u /* "XSHS" */
+#define XNUSU_FILE_MAGIC_HWSPOOF   0x58534857u /* "XSHW" */
+#define XNUSU_FILE_MAGIC_ROOTHIDE  0x58535248u /* "XSRH" */
 #define XNUSU_FILE_VERSION         1u
 #define XNUSU_FILE_HDR_BYTES       48u /* magic(4)+ver(4)+count(4)+payload_len(4)+sha256(32) */
 

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Root 隐藏 (Root Hide)</title>
+<style>
+:root{--bg:#f5f6f8;--card:#ffffff;--ink:#161922;--muted:#5c6577;--line:#e3e7ee;--accent:#1f6feb;--ok:#14804a;--warn:#b56b00;--danger:#c92a2a;}
+@media(prefers-color-scheme:dark){:root{--bg:#101318;--card:#181d25;--ink:#eef1f6;--muted:#98a2b3;--line:#283140;--accent:#4c9aff;--ok:#34d399;--warn:#f59e0b;--danger:#f87171;}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5}
+.wrap{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+h1{font-size:18px;margin:0 0 4px}
+h2{font-size:15px;margin:0 0 10px}
+.sub{color:var(--muted);font-size:12px;margin:0}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:none}
+.desc{font-size:12px;color:var(--muted);display:block}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(31,111,235,.12);color:var(--accent);font-weight:600;white-space:nowrap;flex-shrink:0}
+.badge.ok{background:rgba(20,128,74,.14);color:var(--ok)}
+.badge.warn{background:rgba(181,107,0,.14);color:var(--warn)}
+select,input[type=text]{width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:13px}
+input[type=checkbox]{flex-shrink:0;transform:scale(1.15);margin:0 2px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 14px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.danger{color:var(--danger);border-color:var(--danger)}
+.pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--bg);border:1px solid var(--line);font-size:12px}
+.pill button{padding:0 4px;border:none;background:none;color:var(--danger);font-size:14px;line-height:1}
+.applist{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:8px;padding:6px 10px;background:var(--bg)}
+.appitem{display:flex;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line);font-size:12px}
+.appitem:last-child{border-bottom:none}
+pre{margin:0;padding:10px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:12px;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.inline{display:flex;gap:8px;margin-top:8px}
+.inline input{flex:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div>
+        <h1>Root 隐藏 (Root Hide)</h1>
+        <p class="sub">零目标注入内核层防护，覆盖 EnvCheck JB-01..12（JB-08 由 port-hide 独立负责）与 OS-01</p>
+      </div>
+      <span class="badge ok">零注入</span>
+    </div>
+    <div class="row">
+      <div><strong>启用 Root 隐藏</strong><span class="desc">关闭后立即透传真实视图，不影响 root / 系统进程 / XnuSU</span></div>
+      <input type="checkbox" id="enabled">
+    </div>
+    <div class="row">
+      <div style="min-width:130px"><strong>作用范围模式</strong><span class="desc" id="modeHint">对全部第三方应用生效，下方名单为排除白名单</span></div>
+      <div style="flex:1;max-width:290px">
+        <select id="app_mode">
+          <option value="all-third-party">全部第三方应用 (+ 排除白名单)</option>
+          <option value="denylist">仅勾选的应用 (DenyList 模式)</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>核心防护开关 (JB-01 .. JB-12 &amp; OS-01)</h2>
+    <div class="row">
+      <div><strong>越狱特征路径隐身 (JB-01..04 / JB-11 sshd_config)</strong><span class="desc">内核 VFS namei 返回 ENOENT，libc 与原始 svc 系统调用 100% 一致</span></div>
+      <input type="checkbox" id="hide_paths">
+    </div>
+    <div class="row">
+      <div><strong>隐藏异常挂载点 (JB-05)</strong><span class="desc">内核 getfsstat / statfs 过滤 bindfs / unionfs / overlay / jb 挂载</span></div>
+      <input type="checkbox" id="hide_mounts">
+    </div>
+    <div class="row">
+      <div><strong>根卷 SSV 快照命名对齐 (JB-05 + OS-01)</strong><span class="desc">将 / 来源伪装为标准 com.apple.os.update-... 只读快照</span></div>
+      <input type="checkbox" id="ssv_snapshot">
+    </div>
+    <div class="row">
+      <div><strong>环境变量清洗 (JB-06)</strong><span class="desc">exec 阶段剥离 DYLD_* / JBROOT / SSH_* / THEOS / PROCURSUS 与 /var/jb PATH</span></div>
+      <input type="checkbox" id="clean_environ">
+    </div>
+    <div class="row">
+      <div><strong>LSApplicationWorkspace 平台标志收口 (JB-09)</strong><span class="desc">纯内核遮蔽 AppSync 残留 CS_PLATFORM_BINARY，阻断全量应用枚举</span></div>
+      <input type="checkbox" id="ls_guard">
+    </div>
+    <div class="row">
+      <div><strong>高危进程名隐藏 (JB-12，默认 12 项)</strong><span class="desc">按 module_id 独立同步至内核 hideprocs.bin，不覆盖其他模块规则</span></div>
+      <input type="checkbox" id="hide_procs">
+    </div>
+    <div class="row">
+      <div><strong>屏蔽 /etc/hosts 读取 (JB-11 可选)</strong><span class="desc">默认关闭；若自定义了 hosts 映射，开启后向目标 App 返回 EACCES 模拟沙盒拦截</span></div>
+      <input type="checkbox" id="hide_hosts">
+    </div>
+    <div class="row">
+      <div><strong>严格拦截 KERN_PROC_ALL (JB-12 可选)</strong><span class="desc">默认关闭；开启后对作用域内第三方 App 直接返回 EPERM</span></div>
+      <input type="checkbox" id="strict_proc">
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 id="appListTitle">排除白名单应用（跳过隐藏）</h2>
+    <p class="sub" id="appListSub">输入 Bundle ID 或进程名（支持后缀 * 前缀匹配），或点击下方按钮加载已安装第三方应用勾选。</p>
+    <div class="inline">
+      <input type="text" id="appInput" placeholder="例如 com.unixnu.iOSEnvCheck">
+      <button id="addAppBtn">添加</button>
+      <button id="loadAppsBtn">加载已安装 App</button>
+    </div>
+    <div class="pills" id="appPills"></div>
+    <div class="applist" id="installedBox" style="display:none"></div>
+  </div>
+
+  <div class="card">
+    <h2>自定义隐藏路径与高危进程名</h2>
+    <p class="sub">自定义绝对路径（对作用域内 App 返回 ENOENT）：</p>
+    <div class="inline">
+      <input type="text" id="pathInput" placeholder="例如 /private/var/mobile/my_secret">
+      <button id="addPathBtn">添加路径</button>
+    </div>
+    <div class="pills" id="pathPills"></div>
+
+    <p class="sub" style="margin-top:12px">高危进程名黑名单 (JB-12)：</p>
+    <div class="inline">
+      <input type="text" id="procInput" placeholder="例如 frida-server">
+      <button id="addProcBtn">添加进程</button>
+    </div>
+    <div class="pills" id="procPills"></div>
+
+    <p class="sub" style="margin-top:12px">根卷 SSV 快照来源名 (OS-01)：</p>
+    <input type="text" id="ssv_snapshot_from" style="margin-top:6px">
+  </div>
+
+  <div class="card">
+    <div class="bar">
+      <button class="primary" id="saveBtn">保存并同步内核</button>
+      <button id="statusBtn">查询内核状态</button>
+      <button class="danger" id="resetBtn">恢复默认档位</button>
+    </div>
+    <pre id="log" style="margin-top:10px">正在初始化...</pre>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const FLAGS = ["hide_paths","hide_mounts","ssv_snapshot","clean_environ","ls_guard","hide_procs","hide_hosts","strict_proc"];
+let state = {
+  enabled: true,
+  app_mode: "all-third-party",
+  hide_paths: true,
+  hide_mounts: true,
+  ssv_snapshot: true,
+  clean_environ: true,
+  ls_guard: true,
+  hide_hosts: false,
+  strict_proc: false,
+  hide_procs: true,
+  ssv_snapshot_from: "com.apple.os.update-6A8F4E2B19C0D73A5B2E8F1C4093A7D6E5C1B824F3A90D72C6E4B185A3F9D012@/dev/disk5s1",
+  app_list: [],
+  custom_paths: [],
+  proc_names: ["sshd","frida","cycript","cydia","sileo","dropbear","bootstrapd","jailbreakd","trollstore","debugserver","testmanagerd","xnusud"]
+};
+let installedApps = [];
+
+function renderPills(boxId, arr) {
+  const box = $(boxId);
+  box.innerHTML = "";
+  (arr || []).forEach((v, i) => {
+    const s = document.createElement("span");
+    s.className = "pill";
+    s.textContent = v;
+    const b = document.createElement("button");
+    b.textContent = "×";
+    b.onclick = () => { arr.splice(i, 1); render(); };
+    s.appendChild(b);
+    box.appendChild(s);
+  });
+}
+
+function renderInstalled() {
+  const box = $("installedBox");
+  if (!installedApps.length) { box.style.display = "none"; return; }
+  box.style.display = "block";
+  box.innerHTML = "";
+  installedApps.forEach(a => {
+    const bid = a.bundle_id || "";
+    if (!bid || bid.startsWith("com.apple.") || bid === "org.unixnu.xnusu.manager") return;
+    const row = document.createElement("label");
+    row.className = "appitem";
+    const left = document.createElement("span");
+    left.textContent = (a.name ? a.name + " · " : "") + bid;
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = (state.app_list || []).includes(bid);
+    cb.onchange = () => {
+      if (!Array.isArray(state.app_list)) state.app_list = [];
+      const idx = state.app_list.indexOf(bid);
+      if (cb.checked && idx < 0) state.app_list.push(bid);
+      if (!cb.checked && idx >= 0) state.app_list.splice(idx, 1);
+      renderPills("appPills", state.app_list);
+    };
+    row.appendChild(left);
+    row.appendChild(cb);
+    box.appendChild(row);
+  });
+}
+
+function render() {
+  $("enabled").checked = !!state.enabled;
+  $("app_mode").value = state.app_mode === "denylist" ? "denylist" : "all-third-party";
+  const isDeny = $("app_mode").value === "denylist";
+  $("modeHint").textContent = isDeny ? "仅对下方勾选的 App 启用 Root 隐藏 (DenyList)" : "对全部第三方 App 生效，下方名单为排除白名单";
+  $("appListTitle").textContent = isDeny ? "DenyList 目标应用（仅对已勾选应用隐藏）" : "排除白名单应用（跳过隐藏）";
+  FLAGS.forEach(k => { $(k).checked = !!state[k]; });
+  $("ssv_snapshot_from").value = state.ssv_snapshot_from || "";
+  renderPills("appPills", state.app_list);
+  renderPills("pathPills", state.custom_paths);
+  renderPills("procPills", state.proc_names);
+  renderInstalled();
+}
+
+function collect() {
+  state.enabled = $("enabled").checked;
+  state.app_mode = $("app_mode").value;
+  FLAGS.forEach(k => { state[k] = $(k).checked; });
+  state.ssv_snapshot_from = $("ssv_snapshot_from").value.trim();
+}
+
+$("app_mode").onchange = () => { state.app_mode = $("app_mode").value; render(); };
+$("addAppBtn").onclick = () => {
+  const v = $("appInput").value.trim();
+  if (!v) return;
+  if (!state.app_list.includes(v)) state.app_list.push(v);
+  $("appInput").value = "";
+  render();
+};
+$("addPathBtn").onclick = () => {
+  const v = $("pathInput").value.trim();
+  if (!v) return;
+  if (!state.custom_paths.includes(v)) state.custom_paths.push(v);
+  $("pathInput").value = "";
+  render();
+};
+$("addProcBtn").onclick = () => {
+  const v = $("procInput").value.trim();
+  if (!v) return;
+  if (!state.proc_names.includes(v)) state.proc_names.push(v);
+  $("procInput").value = "";
+  render();
+};
+$("loadAppsBtn").onclick = async () => {
+  try {
+    const res = await window.xnusu.runAction(["apps"]);
+    const txt = (res && res.output) ? res.output.trim() : "[]";
+    installedApps = JSON.parse(txt);
+    renderInstalled();
+    $("log").textContent = "已加载已安装第三方应用清单，共 " + installedApps.length + " 项";
+  } catch (e) { $("log").textContent = "加载应用失败: " + e; }
+};
+$("saveBtn").onclick = async () => {
+  collect();
+  try {
+    const sres = await window.xnusu.setConfig(state);
+    if (sres && sres.ok === false) {
+      $("log").textContent = "保存失败: " + (sres.message || "unknown");
+      return;
+    }
+    const res = await window.xnusu.runAction(["sync"]);
+    $("log").textContent = (res && res.output) ? res.output : "已同步到内核";
+  } catch (e) { $("log").textContent = "保存失败: " + e; }
+};
+$("statusBtn").onclick = async () => {
+  try {
+    const res = await window.xnusu.runAction(["status"]);
+    $("log").textContent = (res && res.output) ? res.output : JSON.stringify(res);
+  } catch (e) { $("log").textContent = "查询失败: " + e; }
+};
+$("resetBtn").onclick = async () => {
+  try {
+    const res = await window.xnusu.runAction(["reset"]);
+    await boot();
+    $("log").textContent = (res && res.output) ? res.output : "已恢复默认档位";
+  } catch (e) { $("log").textContent = "重置失败: " + e; }
+};
+
+async function boot() {
+  try {
+    const env = await window.xnusu.getEnv();
+    const raw = await window.xnusu.getConfig();
+    const parsed = (typeof raw === "string") ? (raw.trim() ? JSON.parse(raw) : {}) : (raw && typeof raw === "object" ? raw : {});
+    if (parsed && Object.keys(parsed).length > 0) state = Object.assign({}, state, parsed);
+    render();
+    const mod = (env && (env.moduleId || env.module_id)) || "root-hide";
+    const osb = (env && (env.osBuild || env.os_build)) || "24C101";
+    const sm = env ? (env.safeMode !== undefined ? env.safeMode : env.safe_mode) : false;
+    $("log").textContent = "已就绪: module=" + mod + " os=" + osb + " safemode=" + sm;
+  } catch (e) { render(); $("log").textContent = "初始化完成（预览）: " + e; }
+}
+boot();
+</script>
+</body>
+</html>

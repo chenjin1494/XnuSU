@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "preset": "ipad17_3_m5",
+  "scope": "third-party",
+  "target_rule_id": 0,
+  "spoof_identity": true,
+  "spoof_cpu_mem": true,
+  "spoof_cache": true,
+  "spoof_isa": true,
+  "spoof_darwin": true,
+  "spoof_iokit": true,
+  "spoof_storage": false,
+  "spoof_gpu_name": true,
+  "spoof_gpu_family": false,
+  "spoof_clock": false,
+  "gpu_family_apps": []
+}

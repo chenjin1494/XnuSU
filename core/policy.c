@@ -97,6 +97,9 @@ int xnusu_policy_validate_rule(const xnusu_allow_rule_t *rule) {
         return XNUSU_ERR_INVALID;
     }
     if (!xnusu_rule_exec_path_valid(rule->exec_path, rule->match_mode)) return XNUSU_ERR_INVALID;
+    if ((rule->profile & XNUSU_PROF_PLATFORM_BIN) != 0 && rule->match_mode != XNUSU_MATCH_CDHASH) {
+        return XNUSU_ERR_INVALID;
+    }
     switch (rule->match_mode) {
     case XNUSU_MATCH_CDHASH:
         if (!is_nonzero_cdhash(rule->cdhash)) return XNUSU_ERR_INVALID;

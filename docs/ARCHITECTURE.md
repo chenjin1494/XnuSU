@@ -29,7 +29,7 @@ boot (xnusu=1)
        └─ mark boot completed (resets boot_attempts=0; keeps boot-loop Safe Mode until operator clears it)
 ```
 
-Before `launchd` executes, `xnusu_boot_preload_from_disk()` also preloads persisted `allowlist.bin`, `overlays.bin`, and `tweaks.bin` (skipped when `.safe_mode` exists or `boot_attempts >= 2`, reported as `pre=1` in `kern.unixnu_xnusu_diag`). On cold boot, `xnusud` checks `sb_exec=1/0` / `injects=0` and performs a one-shot `SpringBoard` restart if the initial exec hit `csvnode_get_blob()==NULL`.
+Before `launchd` executes, `xnusu_boot_preload_from_disk()` also preloads persisted `allowlist.bin`, `overlays.bin`, and `tweaks.bin` (skipped when `.safe_mode` exists or `boot_attempts >= 2`, reported as `pre=1` in `kern.unixnu_xnusu_diag`). On cold boot, `xnusud` checks `sb_exec=1/0` / `injects=0` and performs a one-shot `SpringBoard` restart if the initial exec hit `csvnode_get_blob()==NULL` (even when `SpringBoard` launched after `sync_tv`, still bounded to once per boot via `var/run/sb-restarted`).
 
 ## 3. Coexistence & Migration from `jb=1`
 
@@ -39,11 +39,15 @@ Before `launchd` executes, `xnusu_boot_preload_from_disk()` also preloads persis
 
 ## 4. Known Boundaries
 
-- XnuSU manages privilege authorization, module loading, and userspace stealth (`JB-01`/`JB-06` style surfaces).
-- It does not alter hardware identity differences (`HW-03/04/07/10/19`) or missing Apple SEP (`HW-02`/`SELF-03`).
+- XnuSU manages privilege authorization, module loading, userspace stealth (`JB-01`/`JB-06` style surfaces), and opt-in kernel-level hardware profile spoofing (`hwspoof.bin` / `XSHW` / kctl `31..32`, `modules/hw-spoof/`) covering `sysctl` CPU/RAM/cache/ISA/Darwin/model (`HW-03/10/15/16/17/18/19`), per-process `CNTKCTL_EL1` EL0 timer trap + `ESR_EC_MSR_TRAP` emulation aligning `CNTFRQ_EL0` to 24 MHz while passing raw `CNTVCT_EL0`/`CNTPCT_EL0` through so libsystem's 5/4 timebase fixup never double-scales (`HW-04` + `OS-07` clean, lock-free PID bitmap with zero ABI change), optional `IOUserClient` property sanitization (`HW-06`), optional `/private/var` `statfs64` storage tier (`HW-14`), and zero-injection `NativeAdrenoMetalV2` GPU name/family reporting via `kern.unixnu_hw_gpu_profile` (`HW-07/20/21`).
+- Missing Apple SEP (`HW-02`/`SELF-03`), physical camera/sensor hardware, and `MobileGestalt` internal cache entries (when cross-preset `hw.machine`/`hw.model` diverges from the booted IPSW) remain outside kernel `sysctl` scope; the default `ipad17_3_m5` preset keeps native `iPad17,3`/`J820AP` to avoid `MobileGestalt` cross-check conflicts.
 - `overlay/` VFS redirection applies to standalone paths/assets/tools; it does not replace binaries mapped from the dyld shared cache.
 - Kernel subsystem (`kernel/xnusu_kernel.inc`) is generated into `UniXNU-sheng/patches/xnu-12377/sheng-xnusu.patch` via `scripts/sync-kernel-patch.py` and wired into `UniXNU-sheng/patches/xnu-12377/series` (gated by `xnusu=1`).
-- `XNUSU_PROF_PLATFORM_BIN` (`1<<5`) is reserved in the protocol and not yet consumed in-kernel.
+- `XNUSU_PROF_PLATFORM_BIN` (`1<<5`) is active and strictly restricted to `XNUSU_MATCH_CDHASH` rules; it ORs `CS_PLATFORM_BINARY` in `csops(CS_OPS_STATUS)` (queried outside `proc_lock`).
+- `XNUSU_PROF_NET_EXEMPT` (`1<<7`) exempts non-root processes from dynamic kernel stealth tables (`ports.bin`, `hideprocs.bin`, `hidesysctl.bin`, `hwspoof.bin`, `roothide.bin`, kctl `25..34`), guarded by leaf lock `g_xnusu_stealth_rw` (strictly ordered after `g_xnusu_rw`; caller exemption computed outside `proc_list_lock`, `pcbinfo->ipi_lock`, `socket_lock`, and `sysctl_geometry_lock`, and `g_xnusu_stealth_rw` is always dropped before `SYSCTL_OUT` / `copyout`).
+- Zero-injection Root Hide (`roothide.bin` / `XSRH` / kctl `33..34`, `modules/root-hide/`, decoupled from `port-hide`) runs strictly in kernel space with zero target-app dylib injection: `vfs_lookup.c` (`xnusu_vfs_rewrite_pnbuf_err`) returns `ENOENT` for built-in/custom jailbreak paths (`JB-01..04/11`) and optional `EACCES` for `/etc/hosts`; `vfs_syscalls.c` filters `bindfs`/`unionfs`/`overlay`/jb mounts from `getfsstat`/`getfsstat64` and aligns `/` `f_mntfromname` to `com.apple.os.update-...` (`JB-05` + `OS-01`); `kern_exec.c` scrubs sensitive env vars in-place (`JB-06`); `kern_proc.c` + lock-free PID bitmap in `kern_cs.c` (`csproc_get_platform_binary`) mask residual `appsync` `CS_PLATFORM_BINARY` for scoped third-party apps so `lsd` blocks `allInstalledApplications` (`JB-09`) with zero `proc_lock` contention; `kern_sysctl.c` adds optional strict `KERN_PROC_ALL` `EPERM` alongside `hideprocs.bin` (`JB-12`).
+- `xnusu_k_tweak_allow_hidden_path()` grants read-only access to canonical `/moddata/<id>/config.json` (while `mac_vfs.c` keeps writes restricted to `uid=0`), and `xnusu_k_manager_allow_hidden_path()` now shares `xnusu_k_rel_path_safe()` to reject traversal segments.
+- `RPC_COMPLETE` eviction of `done[8]` now also frees any matching `g_xnusu_blob_dn` download slot.
 - In-kernel `tweaks/*.plist` filter push-down (`XSTF` / `SET_TWEAK_FILTERS` / `GET_TWEAK_FILTERS`) and `.tweak-manifest.plist` are implemented and live-verified. See [MODULE_DEV.md](MODULE_DEV.md) for the module development guide.
 
 ## 5. Stage 3 Data Layout & Security Boundaries
